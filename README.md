@@ -23,6 +23,30 @@ Each project's README lists the exact bytes and scaling it decodes.
 - **Sidelights:** 0x801 byte 0 bit 1 dims the backlight.
 - **Startup:** the screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. Power and SOC then run a full-scale needle sweep.
 - **Charge mode:** a placeholder turns the screen off while charging. The CAN ID is still TBD; see `Process_ChargeMode` in `main.cpp`.
+- **Display styles:** every screen has three looks, chosen over CAN (see below). Every style shows every value.
+
+## Display styles
+
+| # | Style | Look |
+|---|-------|------|
+| 0 | Modern | The original screens |
+| 1 | Classic | Smiths / Series Land Rover: black face, cream numerals, chrome bezel, needles, plus a digital window that shows the exact number |
+| 2 | LCARS | Black with coloured pills and segmented bars, in the Antonio condensed font |
+
+**Style frame:** ID `0x7F3` (a placeholder until a sending node is chosen), 11-bit, at least 1 byte. Byte 0 is the style number. It is absolute, not a toggle, so every screen lands on the same style and a missed frame does no harm. Values of 3 and above are ignored, and there is no timeout. For example, `0x7F3 [01]` switches every screen to Classic. The ID and byte are `GS_STYLE_CAN_ID` and `GS_STYLE_CAN_BYTE` in `shared/GaugeStyle/src/gauge_style.h`. The P4 speedo uses the same frame, through `UI_STYLE_CAN_ID` in its `ui_style.h`.
+
+Each board saves the style in flash (NVS namespace `ui`, key `style`) only when it changes, and starts in that style at the next power-up.
+
+**Bench testing:** set `DEBUG_STYLE_CYCLE` to 1 in `main.cpp` and the screen cycles through the styles every 5 s with no CAN sender. Nothing is saved while that is on.
+
+**How it works:** `src/ui/ui.c` is a dispatcher. It keeps the latest values and passes only the changed ones to the active style. Each style is one file (`style_modern.c`, `style_classic.c`, `style_lcars.c`) with `build`, `update` and `reset` functions. A style change deletes the old screen before building the new one, so only one style's widgets are ever in memory. The setters in `ui.h` didn't change, so `main.cpp` decodes CAN the same way as before.
+
+**Adding a style:**
+1. Add an entry to the enum in `gauge_style.h`, before `GS_STYLE_COUNT`.
+2. Copy one `style_*.c` per project and edit it. `update()` gets a dirty mask, so redraw only the fields that changed.
+3. Add its ops table to `s_styles[]` in each project's `ui.c`.
+
+Keep every value visible: the data matters more than the look.
 
 ## Build and flash
 
@@ -39,10 +63,15 @@ pio run -d Ultimate_Gauge_Board_PIO_Temps -t upload
 ## Code layout (per project)
 
 - `src/main.cpp`: CAN task, decoding, backlight and startup animation.
-- `src/ui/ui.c` / `ui.h`: the LVGL screen, written by hand. The setters only redraw when a value changes.
+- `src/ui/ui.c` / `ui.h`: the style dispatcher and the setters. The setters only redraw when a value changes.
+- `src/ui/style_*.c`: one file per display style. `ui_styles.h` is private to them.
 - `src/ui/ui_font_*.c`, `ui_image_logo.c`: assets generated with the LVGL converters.
 - `lib/`: board drivers from the upstream base project.
+
+`shared/GaugeStyle/` is a library the three projects share through `lib_extra_dirs = ../shared`. It holds the style numbers, the Classic and LCARS palettes, drawing helpers (bezel, scale, needle, pills, segment bar) and the Antonio Bold fonts. The fonts were made with `lv_font_conv` from the variable font instanced at weight 700. They contain only the characters the screens use, so regenerate them to add any others.
 
 ## Credits
 
 The base project and board drivers are by Andy Valentine / [Garage Tinkering](https://github.com/garagetinkering/Ultimate_Gauge_Board_PIO). The upstream repository has no license, so this repository is kept private.
+
+The Antonio font is by Vernon Adams and is used under the SIL Open Font License 1.1 (`shared/GaugeStyle/OFL-Antonio.txt`).

@@ -2,6 +2,7 @@
 /* Based on the driver setup by Andy Valentine - Garage Tinkering  */
 /*                                                                 */
 /* Shows battery current (ISA shunt 0x521) and power (0x526).      */
+/* Dark while charging (FOCCCI PortState in 0x357).                */
 
 #include <Arduino.h>
 #include "CANBus_Driver.h"
@@ -12,10 +13,16 @@
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <Preferences.h>
 
 #include "ui/ui.h"
 
 #define TAG "TWAI"
+
+// Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
+// (no CAN sender needed). The style is not saved while this is on.
+#define DEBUG_STYLE_CYCLE 0
+#define STYLE_CYCLE_MS    5000
 
 // Set to 1 to print decoded CAN values to Serial (slows the CAN task)
 #define DEBUG_CAN 0
@@ -24,6 +31,21 @@
 #define BL_NORMAL  50
 #define BL_DIM     25
 
+// ---- CAN sources shared by all screens ----
+// Light ECU status frame (statid): byte 0 bit 0 = side lights (IN1)
+#define LIGHTECU_STATUS_ID     0x310
+#define LIGHTECU_SIDELIGHT_BIT 0x01
+// FOCCCI charge port frame (ZombieVerter-written map): byte 3 = PortState,
+// 3 = ChargingAC, 4 = ChargingDC
+#define FOCCCI_PORT_ID         0x357
+#define FOCCCI_PORTSTATE_BYTE  3
+
+// ---- Timeouts: a value older than this is shown as no data ----
+#define SIDELIGHT_TIMEOUT_MS   1000
+#define CHARGE_TIMEOUT_MS      2000
+#define REFRESH_MS             100    // loop re-evaluates timeouts this often
+#define SHUNT_TIMEOUT_MS       1000
+
 // Startup timing
 static const uint32_t FADE_START_MS = 5800;
 static const uint32_t FADE_END_MS   = 6300;
@@ -31,11 +53,16 @@ static const uint32_t SWEEP_UP_MS   = 1000;
 static const uint32_t SWEEP_DOWN_MS = 800;
 
 // ---- Values written by the CAN task, read by loop() ----
-volatile int32_t g_amps = UI_AMPS_MIN;   // Battery current: -200A to 400A
-volatile int32_t g_kw   = UI_KW_MIN;     // Battery power:   -70kW to 300kW
-volatile bool g_sidelights_on = false;   // CAN 0x801
-volatile bool g_charge_mode   = false;   // Screen stays off while charging (CAN ID TBD)
+volatile int32_t g_amps = 0;             // Battery current: -200A to 400A
+volatile int32_t g_kw   = 0;             // Battery power:   -70kW to 300kW
+volatile bool g_sidelights_on = false;   // light ECU 0x310
+volatile bool g_charge_mode   = false;   // FOCCCI 0x357: screen off while charging
 volatile bool data_ready      = false;   // New incoming data
+volatile uint8_t g_style_req  = 0xFF;    // style frame (GS_STYLE_CAN_ID); 0xFF = none yet
+
+// Arrival time of each value, for the timeouts
+volatile uint32_t g_amps_ms = 0, g_kw_ms = 0, g_side_ms = 0, g_chg_ms = 0;
+volatile bool     g_amps_seen = false, g_kw_seen = false, g_side_seen = false, g_chg_seen = false;
 
 // ---- loop()-only state ----
 bool g_fade_done = false;
@@ -67,6 +94,28 @@ void Drivers_Init(void) {
   Lvgl_Init();
 }
 
+// A value counts only while its frame keeps arriving.
+static inline bool Fresh(bool seen, uint32_t stamp, uint32_t timeout, uint32_t now) {
+  return seen && (now - stamp) <= timeout;
+}
+
+static void Stamp(volatile bool &seen, volatile uint32_t &stamp) {
+  stamp = millis();
+  seen  = true;
+}
+
+static bool Sidelights(uint32_t now) {
+  return g_sidelights_on && Fresh(g_side_seen, g_side_ms, SIDELIGHT_TIMEOUT_MS, now);
+}
+
+static bool Charging(uint32_t now) {
+  return g_charge_mode && Fresh(g_chg_seen, g_chg_ms, CHARGE_TIMEOUT_MS, now);
+}
+
+// No shunt data reads as 0, not as the last value
+static int32_t Amps(uint32_t now) { return Fresh(g_amps_seen, g_amps_ms, SHUNT_TIMEOUT_MS, now) ? g_amps : 0; }
+static int32_t KW(uint32_t now)   { return Fresh(g_kw_seen,   g_kw_ms,   SHUNT_TIMEOUT_MS, now) ? g_kw   : 0; }
+
 // ---------------- CAN decoding (runs in the CAN task) ----------------
 
 static int32_t read_le_i32(const uint8_t *b) {
@@ -77,6 +126,7 @@ void Process_Amps(const uint8_t *bytes) {
   // ISA shunt 0x521: amps (mA), bytes 2-5 little-endian
   int32_t raw = read_le_i32(&bytes[2]);
   g_amps = -(raw / 1000);
+  Stamp(g_amps_seen, g_amps_ms);
 #if DEBUG_CAN
   Serial.printf("Amps raw mA: %ld  Amps: %ld\n", (long)raw, (long)g_amps);
 #endif
@@ -86,18 +136,21 @@ void Process_KW(const uint8_t *bytes) {
   // ISA shunt 0x526: power (W), bytes 2-5 little-endian
   int32_t raw = read_le_i32(&bytes[2]);
   g_kw = -(raw / 1000);
+  Stamp(g_kw_seen, g_kw_ms);
 #if DEBUG_CAN
   Serial.printf("kW raw W: %ld  kW: %ld\n", (long)raw, (long)g_kw);
 #endif
 }
 
 void Process_Sidelights(const uint8_t *data) {
-  g_sidelights_on = (data[0] & 0x02) != 0;  // byte 0, bit 1
+  g_sidelights_on = (data[0] & LIGHTECU_SIDELIGHT_BIT) != 0;  // light ECU 0x310 byte 0 bit 0
+  Stamp(g_side_seen, g_side_ms);
 }
 
 void Process_ChargeMode(const uint8_t *data) {
-  // TODO: update byte/bit mask when CAN ID is confirmed
-  g_charge_mode = (data[0] & 0x01) != 0;  // placeholder: byte 0, bit 0
+  uint8_t ps = data[FOCCCI_PORTSTATE_BYTE];   // FOCCCI PortState
+  g_charge_mode = (ps == 3 || ps == 4);       // ChargingAC / ChargingDC
+  Stamp(g_chg_seen, g_chg_ms);
 }
 
 // Blocks on the TWAI driver queue: wakes only when a frame arrives.
@@ -123,17 +176,20 @@ void can_task(void *arg) {
         Process_KW(msg.data);
         data_ready = true;
         break;
-      case 0x801:
+      case LIGHTECU_STATUS_ID:
         if (msg.data_length_code < 1) break;
         Process_Sidelights(msg.data);
         data_ready = true;
         break;
-      // TODO: replace 0xTBD with actual charge mode CAN ID
-      // case 0xTBD:
-      //   if (msg.data_length_code < 1) break;
-      //   Process_ChargeMode(msg.data);
-      //   data_ready = true;
-      //   break;
+      case FOCCCI_PORT_ID:
+        if (msg.data_length_code <= FOCCCI_PORTSTATE_BYTE) break;
+        Process_ChargeMode(msg.data);
+        data_ready = true;
+        break;
+      case GS_STYLE_CAN_ID:
+        if (msg.data_length_code <= GS_STYLE_CAN_BYTE) break;
+        g_style_req = msg.data[GS_STYLE_CAN_BYTE];   // checked in Update_Style
+        break;
       default:
         break;
     }
@@ -145,16 +201,45 @@ void can_task(void *arg) {
 void Update_Backlight(void) {
   if (!g_fade_done) return;
   static int last_level = -1;
-  int level = g_charge_mode ? 0 : (g_sidelights_on ? BL_DIM : BL_NORMAL);
+  int level = Charging(millis()) ? 0 : (Sidelights(millis()) ? BL_DIM : BL_NORMAL);
   if (level == last_level) return;
   last_level = level;
   Set_Backlight(level);
 }
 
 void Update_Values(void) {
-  ui_set_amps(g_amps);
-  ui_set_kw(g_kw);
+  uint32_t now = millis();
+  ui_set_amps(Amps(now));
+  ui_set_kw(KW(now));
   Update_Backlight();
+}
+
+// ---------------- Display style (CAN style frame, saved in NVS) ----------------
+
+static Preferences s_prefs;
+
+static uint8_t Load_Style(void) {
+  s_prefs.begin("ui", false);
+  uint8_t s = s_prefs.getUChar("style", GS_STYLE_MODERN);
+  return s < GS_STYLE_COUNT ? s : GS_STYLE_MODERN;
+}
+
+void Update_Style(uint32_t now) {
+#if DEBUG_STYLE_CYCLE
+  static uint32_t last_cycle = 0;
+  if (now - last_cycle >= STYLE_CYCLE_MS) {
+    last_cycle  = now;
+    g_style_req = (ui_get_style() + 1) % GS_STYLE_COUNT;
+  }
+#else
+  (void)now;
+#endif
+  uint8_t req = g_style_req;
+  if (req >= GS_STYLE_COUNT || req == ui_get_style()) return;
+  ui_set_style(req);
+#if !DEBUG_STYLE_CYCLE
+  s_prefs.putUChar("style", req);   // only on a change, so flash wear stays low
+#endif
 }
 
 void Tick_Fade(uint32_t now) {
@@ -164,7 +249,7 @@ void Tick_Fade(uint32_t now) {
   if (now >= FADE_END_MS) {
     g_fade_done = true;
     Update_Backlight();
-  } else if (now >= FADE_START_MS && !g_charge_mode) {
+  } else if (now >= FADE_START_MS && !Charging(now)) {
     Set_Backlight((now - FADE_START_MS) * BL_NORMAL / (FADE_END_MS - FADE_START_MS));
   }
 }
@@ -194,8 +279,8 @@ void Tick_Animation(uint32_t now) {
     // Sweep from peak down to the current CAN value
     float t = (float)elapsed / SWEEP_DOWN_MS;
     if (t > 1.0f) t = 1.0f;
-    ui_set_amps(UI_AMPS_MAX + (int32_t)(t * (g_amps - UI_AMPS_MAX)));
-    ui_set_kw  (UI_KW_MAX   + (int32_t)(t * (g_kw   - UI_KW_MAX)));
+    ui_set_amps(UI_AMPS_MAX + (int32_t)(t * (Amps(now) - UI_AMPS_MAX)));
+    ui_set_kw  (UI_KW_MAX   + (int32_t)(t * (KW(now)   - UI_KW_MAX)));
     if (elapsed >= SWEEP_DOWN_MS) {
       g_anim_state = ANIM_DONE;
       data_ready = false;
@@ -209,7 +294,7 @@ void setup(void) {
   Serial.println("begin");
   Drivers_Init();
   Set_Backlight(0);   // start dark, fade in via loop
-  ui_init();
+  ui_init(Load_Style());
 
   Set_EXIO(EXIO_PIN4, Low);
   esp_reset_reason_t reason = esp_reset_reason();
@@ -224,11 +309,14 @@ void loop(void) {
   uint32_t now = millis();
 
   Tick_Fade(now);
+  Update_Style(now);
 
+  static uint32_t last_refresh = 0;
   if (g_anim_state != ANIM_DONE) {
     Tick_Animation(now);
-  } else if (data_ready) {
-    data_ready = false;
+  } else if (data_ready || (now - last_refresh) >= REFRESH_MS) {
+    data_ready = false;       // the timer pass is what applies the timeouts
+    last_refresh = now;
     Update_Values();
   }
 

@@ -1,89 +1,73 @@
-#include "ui.h"
+/* UI dispatcher: keeps the latest values and hands them to the active style.
+ * A style change builds a fresh screen, so only one style's widgets exist
+ * at a time. */
+
+#include "ui_styles.h"
 #include <stdio.h>
-#include <limits.h>
 
-#define COLOR_ARC_BG   0x1a2a1a
-#define COLOR_NORMAL   0xd7dbd7
-#define COLOR_LOW      0xff0000
+static ui_model_t s_model = { UI_NO_DATA, false, -1 };
 
-static lv_obj_t *s_arc;
-static lv_obj_t *s_soc_label;
-static lv_obj_t *s_volt_label;
+static const ui_style_ops_t *const s_styles[GS_STYLE_COUNT] = {
+    &ui_style_modern, &ui_style_classic, &ui_style_lcars,
+};
 
-static int32_t s_last_soc       = INT32_MIN;
-static int32_t s_last_decivolts = INT32_MIN;
-static bool    s_last_low       = false;
+static int       s_style = -1;
+static lv_obj_t *s_scr   = NULL;
 
-static lv_obj_t *create_label(lv_obj_t *parent, int32_t y, const lv_font_t *font, const char *text) {
-    lv_obj_t *label = lv_label_create(parent);
-    lv_obj_set_pos(label, 0, y);
-    lv_obj_set_size(label, 480, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
-    lv_label_set_text(label, text);
-    return label;
+void ui_format_volts(char *buf, size_t len, int32_t decivolts) {
+    if (decivolts < 0) snprintf(buf, len, "--.-");
+    else               snprintf(buf, len, "%ld.%ld", (long)(decivolts / 10), (long)(decivolts % 10));
 }
 
-void ui_init(void) {
+void ui_init(uint8_t style) {
     lv_display_t *disp = lv_display_get_default();
     lv_theme_t *theme = lv_theme_default_init(disp, lv_palette_main(LV_PALETTE_BLUE),
                                               lv_palette_main(LV_PALETTE_RED), true, LV_FONT_DEFAULT);
     lv_display_set_theme(disp, theme);
-
-    lv_obj_t *scr = lv_obj_create(NULL);
-    lv_obj_set_size(scr, 480, 480);
-    lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
-
-    /* SOC arc, 0-100 */
-    s_arc = lv_arc_create(scr);
-    lv_obj_set_pos(s_arc, 35, 35);
-    lv_obj_set_size(s_arc, 410, 410);
-    lv_arc_set_range(s_arc, 0, 100);
-    lv_arc_set_bg_angles(s_arc, 210, 330);
-    lv_obj_remove_flag(s_arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_width(s_arc, 20, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(COLOR_ARC_BG), LV_PART_MAIN);
-    lv_obj_set_style_line_opa(s_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(COLOR_NORMAL), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(s_arc, true, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(s_arc, 20, LV_PART_INDICATOR);
-
-    s_soc_label = create_label(scr, 86, &ui_font_landroverlarger, "");
-    create_label(scr, 148, &ui_font_landroverlarger, "State of Charge");
-
-    lv_obj_t *logo = lv_image_create(scr);
-    lv_obj_set_pos(logo, 140, 269);
-    lv_image_set_src(logo, &img_logo);
-
-    s_volt_label = create_label(scr, 221, &ui_font_land_rover, "");
-
-    ui_set_soc(0);
-    ui_set_voltage(0.0f);
-
-    lv_screen_load(scr);
+    ui_set_style(style < GS_STYLE_COUNT ? style : GS_STYLE_MODERN);
 }
 
+void ui_set_style(uint8_t style) {
+    if (style >= GS_STYLE_COUNT || (int)style == s_style) return;
+
+    /* Load an empty screen and delete the old one before building, so the
+     * two widget trees never share LVGL's memory pool. Nothing is drawn
+     * until lv_timer_handler runs, after the build. */
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_set_size(scr, 480, 480);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
+    lv_screen_load(scr);
+
+    if (s_scr) {
+        lv_obj_delete(s_scr);
+        s_styles[s_style]->reset();
+    }
+    s_scr   = scr;
+    s_style = style;
+
+    s_styles[style]->build(scr);
+    s_styles[style]->update(&s_model, UI_DIRTY_ALL);
+}
+
+uint8_t ui_get_style(void) { return (uint8_t)s_style; }
+
 void ui_set_soc(int32_t percent) {
-    if (percent == s_last_soc) return;
-    s_last_soc = percent;
-    lv_arc_set_value(s_arc, percent);
-    lv_label_set_text_fmt(s_soc_label, "%ld%%", (long)percent);
+    if (percent == s_model.soc) return;
+    s_model.soc = percent;
+    s_styles[s_style]->update(&s_model, UI_DIRTY_SOC);
 }
 
 void ui_set_soc_low(bool low) {
-    if (low == s_last_low) return;
-    s_last_low = low;
-    lv_color_t c = lv_color_hex(low ? COLOR_LOW : COLOR_NORMAL);
-    lv_obj_set_style_arc_color(s_arc, c, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_arc, c, LV_PART_KNOB);
+    if (low == s_model.low) return;
+    s_model.low = low;
+    s_styles[s_style]->update(&s_model, UI_DIRTY_LOW);
 }
 
 void ui_set_voltage(float volts) {
     /* Compare in 0.1 V steps so float noise doesn't trigger redraws */
-    int32_t dv = (int32_t)(volts * 10.0f + (volts >= 0 ? 0.5f : -0.5f));
-    if (dv == s_last_decivolts) return;
-    s_last_decivolts = dv;
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%.1fv", dv / 10.0f);
-    lv_label_set_text(s_volt_label, buf);
+    int32_t dv = (volts < 0.0f) ? -1 : (int32_t)(volts * 10.0f + 0.5f);
+    if (dv == s_model.decivolts) return;
+    s_model.decivolts = dv;
+    s_styles[s_style]->update(&s_model, UI_DIRTY_VOLT);
 }

@@ -12,10 +12,16 @@
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <Preferences.h>
 
 #include "ui/ui.h"
 
 #define TAG "TWAI"
+
+// Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
+// (no CAN sender needed). The style is not saved while this is on.
+#define DEBUG_STYLE_CYCLE 0
+#define STYLE_CYCLE_MS    5000
 
 // Set to 1 to print decoded CAN values to Serial (slows the CAN task)
 #define DEBUG_CAN 0
@@ -27,16 +33,38 @@
 // SOC below this shows the arc in red
 #define SOC_LOW_PCT 20
 
+// ---- CAN sources shared by all screens ----
+// Light ECU status frame (statid): byte 0 bit 0 = side lights (IN1)
+#define LIGHTECU_STATUS_ID     0x310
+#define LIGHTECU_SIDELIGHT_BIT 0x01
+// FOCCCI charge port frame (ZombieVerter-written map): byte 3 = PortState,
+// 3 = ChargingAC, 4 = ChargingDC
+#define FOCCCI_PORT_ID         0x357
+#define FOCCCI_PORTSTATE_BYTE  3
+
+// ---- Timeouts: a value older than this is shown as no data ----
+#define SIDELIGHT_TIMEOUT_MS   1000
+#define CHARGE_TIMEOUT_MS      2000
+#define REFRESH_MS             100    // loop re-evaluates timeouts this often
+#define BMS_TIMEOUT_MS         3000   // canbridge 0x355
+#define SYSV_TIMEOUT_MS        2000   // Zombie CAN map 0x802
+
 // Startup timing
 static const uint32_t FADE_START_MS     = 5800;
 static const uint32_t FADE_END_MS       = 6300;
 static const uint32_t SWEEP_DURATION_MS = 1000;
 
 // ---- Values written by the CAN task, read by loop() ----
-volatile int32_t g_soc          = 50;     // %
+volatile int32_t g_soc          = 0;      // %
 volatile float   g_sys_voltage  = 0.0f;   // V
-volatile bool g_sidelights_on   = false;  // CAN 0x801
+volatile bool g_sidelights_on   = false;  // light ECU 0x310
 volatile bool data_ready        = false;  // New incoming data
+volatile uint8_t g_style_req    = 0xFF;   // style frame (GS_STYLE_CAN_ID); 0xFF = none yet
+// This screen stays lit while charging, so it does not listen to FOCCCI.
+
+// Arrival time of each value, for the timeouts
+volatile uint32_t g_soc_ms = 0, g_sysv_ms = 0, g_side_ms = 0;
+volatile bool     g_soc_seen = false, g_sysv_seen = false, g_side_seen = false;
 
 // ---- loop()-only state ----
 bool g_fade_done = false;
@@ -68,11 +96,27 @@ void Drivers_Init(void) {
   Lvgl_Init();
 }
 
+// A value counts only while its frame keeps arriving.
+static inline bool Fresh(bool seen, uint32_t stamp, uint32_t timeout, uint32_t now) {
+  return seen && (now - stamp) <= timeout;
+}
+
+static void Stamp(volatile bool &seen, volatile uint32_t &stamp) {
+  stamp = millis();
+  seen  = true;
+}
+
+static bool Sidelights(uint32_t now) {
+  return g_sidelights_on && Fresh(g_side_seen, g_side_ms, SIDELIGHT_TIMEOUT_MS, now);
+}
+
 // ---------------- CAN decoding (runs in the CAN task) ----------------
 
 // 0x355: bytes 0+1, uint16 little-endian, scale 1 -> SOC %
 void Process_SOC_355(const uint8_t *data) {
-  g_soc = (uint16_t)(data[0] | (data[1] << 8));
+  int32_t soc = (uint16_t)(data[0] | (data[1] << 8));
+  g_soc = soc > 100 ? 100 : soc;
+  Stamp(g_soc_seen, g_soc_ms);
 #if DEBUG_CAN
   Serial.printf("SOC: %ld\n", (long)g_soc);
 #endif
@@ -82,13 +126,15 @@ void Process_SOC_355(const uint8_t *data) {
 void Process_SysVoltage_802(const uint8_t *data) {
   uint16_t raw = (uint16_t)(data[0] | (data[1] << 8));
   g_sys_voltage = raw / 1000.0f;
+  Stamp(g_sysv_seen, g_sysv_ms);
 #if DEBUG_CAN
   Serial.printf("Voltage: %.3f\n", raw / 1000.0f);
 #endif
 }
 
 void Process_Sidelights(const uint8_t *data) {
-  g_sidelights_on = (data[0] & 0x02) != 0;  // byte 0, bit 1
+  g_sidelights_on = (data[0] & LIGHTECU_SIDELIGHT_BIT) != 0;  // light ECU 0x310 byte 0 bit 0
+  Stamp(g_side_seen, g_side_ms);
 }
 
 // Blocks on the TWAI driver queue: wakes only when a frame arrives.
@@ -114,10 +160,14 @@ void can_task(void *arg) {
         Process_SysVoltage_802(msg.data);
         data_ready = true;
         break;
-      case 0x801:
+      case LIGHTECU_STATUS_ID:
         if (msg.data_length_code < 1) break;
         Process_Sidelights(msg.data);
         data_ready = true;
+        break;
+      case GS_STYLE_CAN_ID:
+        if (msg.data_length_code <= GS_STYLE_CAN_BYTE) break;
+        g_style_req = msg.data[GS_STYLE_CAN_BYTE];   // checked in Update_Style
         break;
       default:
         break;
@@ -128,6 +178,11 @@ void can_task(void *arg) {
 // ---------------- Display updates (loop only) ----------------
 
 void Update_SOC(void) {
+  if (!Fresh(g_soc_seen, g_soc_ms, BMS_TIMEOUT_MS, millis())) {
+    ui_set_soc(UI_NO_DATA);   // "--%"
+    ui_set_soc_low(false);
+    return;
+  }
   int32_t soc = g_soc;
   ui_set_soc(soc);
   ui_set_soc_low(soc < SOC_LOW_PCT);
@@ -136,7 +191,7 @@ void Update_SOC(void) {
 void Update_Backlight(void) {
   if (!g_fade_done) return;
   static int last_level = -1;
-  int level = g_sidelights_on ? BL_DIM : BL_NORMAL;
+  int level = Sidelights(millis()) ? BL_DIM : BL_NORMAL;
   if (level == last_level) return;
   last_level = level;
   Set_Backlight(level);
@@ -144,8 +199,37 @@ void Update_Backlight(void) {
 
 void Update_Values(void) {
   if (g_sweep_state == SWEEP_DONE) Update_SOC();  // don't override the startup sweep
-  ui_set_voltage(g_sys_voltage);
+  ui_set_voltage(Fresh(g_sysv_seen, g_sysv_ms, SYSV_TIMEOUT_MS, millis())
+                 ? g_sys_voltage : UI_NO_VOLTAGE);
   Update_Backlight();
+}
+
+// ---------------- Display style (CAN style frame, saved in NVS) ----------------
+
+static Preferences s_prefs;
+
+static uint8_t Load_Style(void) {
+  s_prefs.begin("ui", false);
+  uint8_t s = s_prefs.getUChar("style", GS_STYLE_MODERN);
+  return s < GS_STYLE_COUNT ? s : GS_STYLE_MODERN;
+}
+
+void Update_Style(uint32_t now) {
+#if DEBUG_STYLE_CYCLE
+  static uint32_t last_cycle = 0;
+  if (now - last_cycle >= STYLE_CYCLE_MS) {
+    last_cycle  = now;
+    g_style_req = (ui_get_style() + 1) % GS_STYLE_COUNT;
+  }
+#else
+  (void)now;
+#endif
+  uint8_t req = g_style_req;
+  if (req >= GS_STYLE_COUNT || req == ui_get_style()) return;
+  ui_set_style(req);
+#if !DEBUG_STYLE_CYCLE
+  s_prefs.putUChar("style", req);   // only on a change, so flash wear stays low
+#endif
 }
 
 void Tick_Fade(uint32_t now) {
@@ -197,7 +281,7 @@ void setup(void) {
   Serial.println("begin");
   Drivers_Init();
   Set_Backlight(0);   // start dark, fade in via loop
-  ui_init();          // shows 0% and 0.0v until CAN data arrives
+  ui_init(Load_Style());   // shows --% and --.- until CAN data arrives
 
   Set_EXIO(EXIO_PIN4, Low);
   esp_reset_reason_t reason = esp_reset_reason();
@@ -212,10 +296,13 @@ void loop(void) {
   uint32_t now = millis();
 
   Tick_Fade(now);
+  Update_Style(now);
   Run_Startup_Sweep(now);
 
-  if (data_ready) {
-    data_ready = false;
+  static uint32_t last_refresh = 0;
+  if (data_ready || (now - last_refresh) >= REFRESH_MS) {
+    data_ready = false;       // the timer pass is what applies the timeouts
+    last_refresh = now;
     Update_Values();
   }
 

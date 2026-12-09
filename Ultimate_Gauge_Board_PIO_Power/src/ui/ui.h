@@ -1,11 +1,13 @@
 #pragma once
 
-/* Power gauge UI: battery current (amps) and power (kW) arcs.
- * Hand-written LVGL. Every setter skips work when the value hasn't changed,
- * so calling them on every CAN frame only redraws on real changes. */
+/* Power gauge UI: battery current (amps) and power (kW).
+ * Hand-written LVGL in three switchable styles (see gauge_style.h).
+ * Every setter skips work when the value hasn't changed, so calling them on
+ * every CAN frame only redraws on real changes. */
 
 #include <lvgl.h>
 #include <stdint.h>
+#include "gauge_style.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +21,10 @@ LV_FONT_DECLARE(ui_font_landroverlarger);
 #define UI_KW_MIN    (-70)
 #define UI_KW_MAX    300
 
-void ui_init(void);
+void    ui_init(uint8_t style);      /* builds and loads the screen in this style */
+void    ui_set_style(uint8_t style); /* rebuilds in another style; ignores bad numbers */
+uint8_t ui_get_style(void);
+
 void ui_set_amps(int32_t amps);
 void ui_set_kw(int32_t kw);
 
