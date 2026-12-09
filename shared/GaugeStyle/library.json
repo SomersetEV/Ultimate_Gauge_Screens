@@ -1,0 +1,11 @@
+{
+  "name": "GaugeStyle",
+  "version": "1.0.0",
+  "description": "Display styles shared by the gauge screens: style numbers, CAN style frame, Classic and LCARS palettes, drawing helpers and the Antonio fonts",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}
