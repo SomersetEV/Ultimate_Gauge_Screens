@@ -19,7 +19,7 @@
 #define TAG "TWAI"
 
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
-// (no CAN sender needed). The style is not saved while this is on.
+// (no style button needed). The style is not saved while this is on.
 #define DEBUG_STYLE_CYCLE 0
 #define STYLE_CYCLE_MS    5000
 
@@ -59,7 +59,7 @@ volatile int32_t g_soc          = 0;      // %
 volatile float   g_sys_voltage  = 0.0f;   // V
 volatile bool g_sidelights_on   = false;  // light ECU 0x310
 volatile bool data_ready        = false;  // New incoming data
-volatile uint8_t g_style_req    = 0xFF;   // style frame (GS_STYLE_CAN_ID); 0xFF = none yet
+volatile uint8_t g_style_presses = 0;   // style button presses (light ECU IN3), counted by the CAN task
 // This screen stays lit while charging, so it does not listen to FOCCCI.
 
 // Arrival time of each value, for the timeouts
@@ -137,6 +137,20 @@ void Process_Sidelights(const uint8_t *data) {
   Stamp(g_side_seen, g_side_ms);
 }
 
+// Style button: light ECU 0x310 byte 0 bit 2 (IN3). Counts 0 -> 1 changes;
+// loop() turns the count into style steps. See gauge_style.h.
+void Process_StyleButton(const uint8_t *data) {
+  static int8_t   prev    = -1;   // -1 until the first frame: a held button is not a press
+  static uint32_t last_ms = 0;
+  int8_t   on  = (data[GS_STYLE_BTN_BYTE] & GS_STYLE_BTN_MASK) ? 1 : 0;
+  uint32_t now = millis();
+  if (prev == 0 && on && now - last_ms >= GS_STYLE_BTN_LOCKOUT_MS) {
+    g_style_presses++;
+    last_ms = now;
+  }
+  prev = on;
+}
+
 // Blocks on the TWAI driver queue: wakes only when a frame arrives.
 void can_task(void *arg) {
   twai_message_t msg;
@@ -163,11 +177,8 @@ void can_task(void *arg) {
       case LIGHTECU_STATUS_ID:
         if (msg.data_length_code < 1) break;
         Process_Sidelights(msg.data);
+        Process_StyleButton(msg.data);   // same frame (GS_STYLE_BTN_CAN_ID)
         data_ready = true;
-        break;
-      case GS_STYLE_CAN_ID:
-        if (msg.data_length_code <= GS_STYLE_CAN_BYTE) break;
-        g_style_req = msg.data[GS_STYLE_CAN_BYTE];   // checked in Update_Style
         break;
       default:
         break;
@@ -204,7 +215,7 @@ void Update_Values(void) {
   Update_Backlight();
 }
 
-// ---------------- Display style (CAN style frame, saved in NVS) ----------------
+// ---------------- Display style (light ECU IN3 button, saved in NVS) ----------------
 
 static Preferences s_prefs;
 
@@ -215,20 +226,24 @@ static uint8_t Load_Style(void) {
 }
 
 void Update_Style(uint32_t now) {
+  static uint8_t seen = 0;
+  uint8_t presses = g_style_presses;
+  uint8_t steps   = (uint8_t)(presses - seen);   // wraps correctly
+  seen = presses;
 #if DEBUG_STYLE_CYCLE
   static uint32_t last_cycle = 0;
   if (now - last_cycle >= STYLE_CYCLE_MS) {
-    last_cycle  = now;
-    g_style_req = (ui_get_style() + 1) % GS_STYLE_COUNT;
+    last_cycle = now;
+    steps++;
   }
 #else
   (void)now;
 #endif
-  uint8_t req = g_style_req;
-  if (req >= GS_STYLE_COUNT || req == ui_get_style()) return;
-  ui_set_style(req);
+  if (steps == 0) return;
+  uint8_t next = (uint8_t)((ui_get_style() + steps) % GS_STYLE_COUNT);
+  ui_set_style(next);
 #if !DEBUG_STYLE_CYCLE
-  s_prefs.putUChar("style", req);   // only on a change, so flash wear stays low
+  s_prefs.putUChar("style", next);   // only on a change, so flash wear stays low
 #endif
 }
 

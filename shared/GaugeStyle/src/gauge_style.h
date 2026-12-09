@@ -1,6 +1,6 @@
 #pragma once
 
-/* Shared by the gauge screens: style numbers, the CAN style frame, the
+/* Shared by the gauge screens: style numbers, the style button input, the
  * Classic and LCARS palettes and the LVGL 9 drawing helpers both styles use.
  *
  * Styles, in cycle order:
@@ -26,14 +26,18 @@ typedef enum {
     GS_STYLE_COUNT
 } gs_style_t;
 
-/* ---- CAN style frame (every screen listens) ----
- * Byte GS_STYLE_CAN_BYTE holds the style number. It is absolute, not a
- * toggle, so every screen ends up on the same style and a missed frame
- * corrects itself on the next one. Values >= GS_STYLE_COUNT are ignored.
- * There is no timeout: the style stays when the frame stops.
- * The ID is a placeholder until a sending node is chosen. */
-#define GS_STYLE_CAN_ID    0x7F3
-#define GS_STYLE_CAN_BYTE  0
+/* ---- Style button (every screen listens) ----
+ * A push button on the light ECU's IN3 input. The light ECU reports it in
+ * its status frame (0x310, sent every 50 ms by default): byte 0 is the
+ * digital input mask, IN3 = bit 2. Each press (a 0 -> 1 change) moves every
+ * screen to the next style. A press within GS_STYLE_BTN_LOCKOUT_MS of the
+ * last one is ignored, because the light ECU does not debounce its inputs.
+ * The button state in the first frame after power-up never counts as a
+ * press, so a button held at power-up does nothing. */
+#define GS_STYLE_BTN_CAN_ID      0x310
+#define GS_STYLE_BTN_BYTE        0
+#define GS_STYLE_BTN_MASK        0x04
+#define GS_STYLE_BTN_LOCKOUT_MS  250
 
 /* ---- Classic palette ---- */
 #define GS_CL_FACE    0x11110f

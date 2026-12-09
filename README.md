@@ -23,7 +23,7 @@ Each project's README lists the exact bytes and scaling it decodes.
 - **Sidelights:** 0x801 byte 0 bit 1 dims the backlight.
 - **Startup:** the screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. Power and SOC then run a full-scale needle sweep.
 - **Charge mode:** a placeholder turns the screen off while charging. The CAN ID is still TBD; see `Process_ChargeMode` in `main.cpp`.
-- **Display styles:** every screen has three looks, chosen over CAN (see below). Every style shows every value.
+- **Display styles:** every screen has three looks, cycled by a button on the light ECU (see below). Every style shows every value.
 
 ## Display styles
 
@@ -33,11 +33,13 @@ Each project's README lists the exact bytes and scaling it decodes.
 | 1 | Classic | Smiths / Series Land Rover: black face, cream numerals, chrome bezel, needles, plus a digital window that shows the exact number |
 | 2 | LCARS | Black with coloured pills and segmented bars, in the Antonio condensed font |
 
-**Style frame:** ID `0x7F3` (a placeholder until a sending node is chosen), 11-bit, at least 1 byte. Byte 0 is the style number. It is absolute, not a toggle, so every screen lands on the same style and a missed frame does no harm. Values of 3 and above are ignored, and there is no timeout. For example, `0x7F3 [01]` switches every screen to Classic. The ID and byte are `GS_STYLE_CAN_ID` and `GS_STYLE_CAN_BYTE` in `shared/GaugeStyle/src/gauge_style.h`. The P4 speedo uses the same frame, through `UI_STYLE_CAN_ID` in its `ui_style.h`.
+**Style button:** a push button wired to the light ECU's IN3 input. The light ECU already reports IN3 in its status frame `0x310` (every 50 ms by default): byte 0 is the digital input mask, and IN3 is bit 2. Each press moves every screen to the next style, Modern → Classic → LCARS → Modern. The screens count 0 → 1 changes of that bit, ignore a second press within 250 ms (the light ECU doesn't debounce its inputs), and don't count a button that is already held at power-up. The settings are `GS_STYLE_BTN_*` in `shared/GaugeStyle/src/gauge_style.h`. The P4 speedo reads the same bit, through `UI_STYLE_BTN_*` in its `ui_style.h`.
+
+Because each press is a step rather than a style number, the screens stay in step only while they all see every press. A screen that was unpowered or unplugged during a press stays one style off from the others. Pressing the button doesn't fix that, since every screen steps together. Power-cycling doesn't either, because each screen restores its own saved style. This shouldn't happen when all the screens power up together on the same bus.
 
 Each board saves the style in flash (NVS namespace `ui`, key `style`) only when it changes, and starts in that style at the next power-up.
 
-**Bench testing:** set `DEBUG_STYLE_CYCLE` to 1 in `main.cpp` and the screen cycles through the styles every 5 s with no CAN sender. Nothing is saved while that is on.
+**Bench testing:** set `DEBUG_STYLE_CYCLE` to 1 in `main.cpp` and the screen cycles through the styles every 5 s with no button. Nothing is saved while that is on.
 
 **How it works:** `src/ui/ui.c` is a dispatcher. It keeps the latest values and passes only the changed ones to the active style. Each style is one file (`style_modern.c`, `style_classic.c`, `style_lcars.c`) with `build`, `update` and `reset` functions. A style change deletes the old screen before building the new one, so only one style's widgets are ever in memory. The setters in `ui.h` didn't change, so `main.cpp` decodes CAN the same way as before.
 
