@@ -59,7 +59,10 @@ volatile int32_t g_soc          = 0;      // %
 volatile float   g_sys_voltage  = 0.0f;   // V
 volatile bool g_sidelights_on   = false;  // light ECU 0x310
 volatile bool data_ready        = false;  // New incoming data
-volatile uint8_t g_style_presses = 0;   // style button presses (light ECU IN3), counted by the CAN task
+volatile uint8_t  g_style_presses = 0;      // style button presses (light ECU IN3), counted by the CAN task
+volatile uint8_t  g_style_frame   = 0;      // style number from the speedo (GS_STYLE_CAN_ID)
+volatile uint32_t g_style_ms      = 0;      // when it arrived
+volatile bool     g_style_seen    = false;
 // This screen stays lit while charging, so it does not listen to FOCCCI.
 
 // Arrival time of each value, for the timeouts
@@ -137,18 +140,18 @@ void Process_Sidelights(const uint8_t *data) {
   Stamp(g_side_seen, g_side_ms);
 }
 
-// Style button: light ECU 0x310 byte 0 bit 2 (IN3). Counts 0 -> 1 changes;
-// loop() turns the count into style steps. See gauge_style.h.
+// Style button: light ECU 0x310 byte 0 bit 2 (IN3). See gs_style_input.h.
 void Process_StyleButton(const uint8_t *data) {
-  static int8_t   prev    = -1;   // -1 until the first frame: a held button is not a press
-  static uint32_t last_ms = 0;
-  int8_t   on  = (data[GS_STYLE_BTN_BYTE] & GS_STYLE_BTN_MASK) ? 1 : 0;
-  uint32_t now = millis();
-  if (prev == 0 && on && now - last_ms >= GS_STYLE_BTN_LOCKOUT_MS) {
-    g_style_presses++;
-    last_ms = now;
-  }
-  prev = on;
+  static gs_button_t button = {};
+  if (gs_button_pressed(&button, data, millis())) g_style_presses++;
+}
+
+// Style number from the speedo, which is in charge of the style when present.
+void Process_StyleFrame(const uint8_t *data) {
+  uint8_t style = data[GS_STYLE_CAN_BYTE];
+  if (style >= GS_STYLE_COUNT) return;
+  g_style_frame = style;
+  Stamp(g_style_seen, g_style_ms);
 }
 
 // Blocks on the TWAI driver queue: wakes only when a frame arrives.
@@ -179,6 +182,10 @@ void can_task(void *arg) {
         Process_Sidelights(msg.data);
         Process_StyleButton(msg.data);   // same frame (GS_STYLE_BTN_CAN_ID)
         data_ready = true;
+        break;
+      case GS_STYLE_CAN_ID:
+        if (msg.data_length_code <= GS_STYLE_CAN_BYTE) break;
+        Process_StyleFrame(msg.data);
         break;
       default:
         break;
@@ -215,7 +222,7 @@ void Update_Values(void) {
   Update_Backlight();
 }
 
-// ---------------- Display style (light ECU IN3 button, saved in NVS) ----------------
+// ---------------- Display style (speedo style frame or IN3 button, saved in NVS) ----------------
 
 static Preferences s_prefs;
 
@@ -225,24 +232,26 @@ static uint8_t Load_Style(void) {
   return s < GS_STYLE_COUNT ? s : GS_STYLE_MODERN;
 }
 
+// Follow the speedo's style frame, or step on the IN3 button when there is no
+// speedo on the bus (gs_style_resolve).
 void Update_Style(uint32_t now) {
-  static uint8_t seen = 0;
+  static uint8_t handled = 0;
   uint8_t presses = g_style_presses;
-  uint8_t steps   = (uint8_t)(presses - seen);   // wraps correctly
-  seen = presses;
+  uint8_t steps   = (uint8_t)(presses - handled);   // wraps correctly
+  handled = presses;
 #if DEBUG_STYLE_CYCLE
   static uint32_t last_cycle = 0;
+  steps = 0;
   if (now - last_cycle >= STYLE_CYCLE_MS) {
     last_cycle = now;
-    steps++;
+    steps = 1;
   }
+  ui_set_style((uint8_t)((ui_get_style() + steps) % GS_STYLE_COUNT));
 #else
-  (void)now;
-#endif
-  if (steps == 0) return;
-  uint8_t next = (uint8_t)((ui_get_style() + steps) % GS_STYLE_COUNT);
+  uint8_t next = gs_style_resolve(ui_get_style(), GS_STYLE_COUNT, steps,
+                                  g_style_seen, g_style_frame, g_style_ms, now);
+  if (next == ui_get_style()) return;
   ui_set_style(next);
-#if !DEBUG_STYLE_CYCLE
   s_prefs.putUChar("style", next);   // only on a change, so flash wear stays low
 #endif
 }
