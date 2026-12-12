@@ -23,7 +23,7 @@ Each project's README lists the exact bytes and scaling it decodes.
 - **Sidelights:** 0x801 byte 0 bit 1 dims the backlight.
 - **Startup:** the screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. Power and SOC then run a full-scale needle sweep.
 - **Charge mode:** a placeholder turns the screen off while charging. The CAN ID is still TBD; see `Process_ChargeMode` in `main.cpp`.
-- **Display styles:** every screen has three looks, cycled by a button on the light ECU (see below). Every style shows every value.
+- **Display styles:** every screen has three looks, chosen from a phone or with a button on the light ECU (see below). Every style shows every value.
 
 ## Display styles
 
@@ -33,9 +33,13 @@ Each project's README lists the exact bytes and scaling it decodes.
 | 1 | Classic | Smiths / Series Land Rover: black face, cream numerals, chrome bezel, needles, plus a digital window that shows the exact number |
 | 2 | LCARS | Black with coloured pills and segmented bars, in the Antonio condensed font |
 
-**Style button:** a push button wired to the light ECU's IN3 input. The light ECU already reports IN3 in its status frame `0x310` (every 50 ms by default): byte 0 is the digital input mask, and IN3 is bit 2. Each press moves every screen to the next style, Modern → Classic → LCARS → Modern. The screens count 0 → 1 changes of that bit, ignore a second press within 250 ms (the light ECU doesn't debounce its inputs), and don't count a button that is already held at power-up. The settings are `GS_STYLE_BTN_*` in `shared/GaugeStyle/src/gauge_style.h`. The P4 speedo reads the same bit, through `UI_STYLE_BTN_*` in its `ui_style.h`.
+**The speedo is in charge of the style.** It can be changed from the phone app, which connects to the P4 speedo over BLE, or with the style button. The speedo then sends the style number in byte 0 of CAN frame `0x7F3` (500 kbps, 11-bit ID, 1 byte), on each change and once a second. The gauges show that number, so a gauge that was unplugged during a change is right again within a second. Numbers they don't know are ignored.
 
-Because each press is a step rather than a style number, the screens stay in step only while they all see every press. A screen that was unpowered or unplugged during a press stays one style off from the others. Pressing the button doesn't fix that, since every screen steps together. Power-cycling doesn't either, because each screen restores its own saved style. This shouldn't happen when all the screens power up together on the same bus.
+**Style button:** a push button wired to the light ECU's IN3 input. The light ECU already reports IN3 in its status frame `0x310` (every 50 ms by default): byte 0 is the digital input mask, and IN3 is bit 2. Each press means next style, Modern → Classic → LCARS → Modern. A second press within 250 ms is ignored (the light ECU doesn't debounce its inputs), and a button already held at power-up doesn't count.
+
+**Without the speedo:** if no style frame arrives for 3 s, the gauges step on the button by themselves. A gauge that misses a press then stays out of step with the others until the speedo is back.
+
+The rules and CAN numbers are in `shared/GaugeStyle/src/gs_style_input.h`, with a desktop test in `shared/GaugeStyle/test`. The speedo has its own copy of the numbers in its `ui_style.h`, so change both together.
 
 Each board saves the style in flash (NVS namespace `ui`, key `style`) only when it changes, and starts in that style at the next power-up.
 
@@ -47,6 +51,7 @@ Each board saves the style in flash (NVS namespace `ui`, key `style`) only when 
 1. Add an entry to the enum in `gauge_style.h`, before `GS_STYLE_COUNT`.
 2. Copy one `style_*.c` per project and edit it. `update()` gets a dirty mask, so redraw only the fields that changed.
 3. Add its ops table to `s_styles[]` in each project's `ui.c`.
+4. Add the same style to the P4 speedo, in the same position and with its name in `UI_STYLE_NAMES`. The phone app lists whatever the speedo reports.
 
 Keep every value visible: the data matters more than the look.
 
@@ -70,7 +75,7 @@ pio run -d Ultimate_Gauge_Board_PIO_Temps -t upload
 - `src/ui/ui_font_*.c`, `ui_image_logo.c`: assets generated with the LVGL converters.
 - `lib/`: board drivers from the upstream base project.
 
-`shared/GaugeStyle/` is a library the three projects share through `lib_extra_dirs = ../shared`. It holds the style numbers, the Classic and LCARS palettes, drawing helpers (bezel, scale, needle, pills, segment bar) and the Antonio Bold fonts. The fonts were made with `lv_font_conv` from the variable font instanced at weight 700. They contain only the characters the screens use, so regenerate them to add any others.
+`shared/GaugeStyle/` is a library the three projects share through `lib_extra_dirs = ../shared`. It holds the style numbers, the style frame and button rules, the Classic and LCARS palettes, drawing helpers (bezel, scale, needle, pills, segment bar) and the Antonio Bold fonts. The fonts were made with `lv_font_conv` from the variable font instanced at weight 700. They contain only the characters the screens use, so regenerate them to add any others.
 
 ## Credits
 
