@@ -16,7 +16,7 @@ An arc shows battery state of charge (red below 20%), with the system voltage an
 
 ## Startup
 
-The screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. The arc then sweeps 0 to 100 to 0% and lands on the live SOC.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. The arc sweeps 0 to 100 to 0% and lands on the live SOC.
 
 ## Code layout
 

@@ -18,7 +18,7 @@ A list of drivetrain temperatures and battery cell voltages. The heater row only
 
 ## Startup
 
-The screen stays dark until 5.8 s, then the backlight fades in over 0.5 s.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s.
 
 ## Code layout
 

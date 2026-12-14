@@ -15,9 +15,15 @@
 #include <freertos/task.h>
 #include <Preferences.h>
 
+#include "gauge_update.h"
 #include "ui/ui.h"
 
 #define TAG "TWAI"
+
+// This screen and its firmware version, for updates over CAN (shared/GaugeUpdate).
+// Raise the version for every release. The format is fixed: tools read it from
+// the finished firmware.
+#define FW_MARKER "SEVFW:TEMPS:1.0.2"
 
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
 // (no style button needed). The style is not saved while this is on.
@@ -45,10 +51,6 @@
 #define DRIVE_TIMEOUT_MS       2000   // Zombie CAN map 0x126
 #define HEATER_TIMEOUT_MS      2000   // Zombie CAN map 0x802
 
-// Startup timing
-static const uint32_t FADE_START_MS = 5800;
-static const uint32_t FADE_END_MS   = 6300;
-
 // ---- Values written by the CAN task, read by loop() ----
 // Battery data (CAN 0x373)
 volatile int32_t g_min_cell_mv   = 0;   // mV
@@ -74,7 +76,9 @@ volatile bool     g_bat_seen = false, g_drv_seen = false, g_htr_seen = false,
                   g_side_seen = false, g_chg_seen = false;
 
 // ---- loop()-only state ----
-bool g_fade_done = false;
+bool     g_started   = false;   // the backlight fade and sweep have begun
+uint32_t g_start_ms  = 0;
+bool     g_fade_done = false;
 
 
 void Drivers_Init(void) {
@@ -168,16 +172,33 @@ void Process_ChargeMode(const uint8_t *data) {
 }
 
 // Blocks on the TWAI driver queue: wakes only when a frame arrives.
+#define CAN_QUIET_MS  100    // nothing received for this long: check we are still on the bus
+#define CAN_REPORT_MS 5000
+
+static volatile uint32_t g_loops;   // shows in the report whether loop() is running
+
 void can_task(void *arg) {
   twai_message_t msg;
+  uint32_t heard_ms = millis(), report_ms = heard_ms;
   while (1) {
-    esp_err_t err = twai_receive(&msg, portMAX_DELAY);
+    esp_err_t err = twai_receive(&msg, pdMS_TO_TICKS(CAN_QUIET_MS));
+    uint32_t now = millis();
+    if (now - report_ms >= CAN_REPORT_MS) {
+      report_ms = now;
+      CANBus_Report(g_loops, g_style_ms);
+    }
+    if (err == ESP_ERR_TIMEOUT) {
+      CANBus_Recover(now - heard_ms);
+      continue;
+    }
+    heard_ms = now;
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "Message reception failed: %s", esp_err_to_name(err));
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
     if (msg.extd || msg.rtr) continue;
+    if (gu_can_frame(&msg)) continue;   // firmware update
 
     switch (msg.identifier) {
       case 0x373:
@@ -221,7 +242,7 @@ void can_task(void *arg) {
 void Update_Backlight(void) {
   if (!g_fade_done) return;
   static int last_level = -1;
-  int level = Charging(millis()) ? 0 : (Sidelights(millis()) ? BL_DIM : BL_NORMAL);
+  int level = (Charging(millis()) || gu_installing()) ? 0 : (Sidelights(millis()) ? BL_DIM : BL_NORMAL);
   if (level == last_level) return;
   last_level = level;
   Set_Backlight(level);
@@ -248,8 +269,8 @@ static Preferences s_prefs;
 
 static uint8_t Load_Style(void) {
   s_prefs.begin("ui", false);
-  uint8_t s = s_prefs.getUChar("style", GS_STYLE_MODERN);
-  return s < GS_STYLE_COUNT ? s : GS_STYLE_MODERN;
+  uint8_t s = s_prefs.getUChar("style", GS_STYLE_DEFAULT);
+  return s < GS_STYLE_COUNT ? s : GS_STYLE_DEFAULT;
 }
 
 // Follow the speedo's style frame, or step on the IN3 button when there is no
@@ -277,14 +298,20 @@ void Update_Style(uint32_t now) {
 }
 
 void Tick_Fade(uint32_t now) {
-  // Blank until FADE_START_MS, then ramp to BL_NORMAL by FADE_END_MS.
+  // Blank until the speedo starts its sweep (or GS_START_FALLBACK_MS), then ramp to BL_NORMAL.
   // Screen stays off if charge mode is active.
   if (g_fade_done) return;
-  if (now >= FADE_END_MS) {
+  if (!g_started) {
+    if (!g_style_seen && now < GS_START_FALLBACK_MS) return;
+    g_started  = true;
+    g_start_ms = now;
+  }
+  uint32_t elapsed = now - g_start_ms;
+  if (elapsed >= GS_START_FADE_MS) {
     g_fade_done = true;
     Update_Backlight();
-  } else if (now >= FADE_START_MS && !Charging(now)) {
-    Set_Backlight((now - FADE_START_MS) * BL_NORMAL / (FADE_END_MS - FADE_START_MS));
+  } else if (!Charging(now)) {
+    Set_Backlight(elapsed * BL_NORMAL / GS_START_FADE_MS);
   }
 }
 
@@ -300,12 +327,14 @@ void setup(void) {
   Serial.printf("Reset reason: %d\n", (int)reason);
   delay(500);
   CANBus_Init();
+  gu_begin(FW_MARKER);
 
   xTaskCreatePinnedToCore(can_task, "CAN_Task", 4096, NULL, 2, NULL, 1);
 }
 
 void loop(void) {
   uint32_t now = millis();
+  g_loops = g_loops + 1;
   Tick_Fade(now);
   Update_Style(now);
 
@@ -315,6 +344,8 @@ void loop(void) {
     last_refresh = now;
     Update_Values();
   }
+
+  gu_loop(now);
 
   // Sleep until LVGL's next timer is due (1-5 ms)
   uint32_t wait_ms = lv_timer_handler();

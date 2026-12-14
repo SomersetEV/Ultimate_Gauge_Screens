@@ -17,7 +17,7 @@ Two arcs show battery current and power from an ISA shunt. Each arc turns blue b
 
 ## Startup
 
-The screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. Both arcs then sweep to full scale and back down to the live values.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. Both arcs sweep to full scale and back down to the live values.
 
 ## Code layout
 

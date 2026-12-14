@@ -1,0 +1,11 @@
+{
+  "name": "GaugeUpdate",
+  "version": "1.0.0",
+  "description": "Firmware update over CAN for the gauge screens, sent by the P4 speedo",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}

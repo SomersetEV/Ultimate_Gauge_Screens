@@ -27,6 +27,9 @@ typedef enum {
     GS_STYLE_COUNT
 } gs_style_t;
 
+/* Shown until a style has been chosen and saved. Same as the speedo's UI_STYLE_DEFAULT. */
+#define GS_STYLE_DEFAULT GS_STYLE_LCARS
+
 /* ---- Classic palette ---- */
 #define GS_CL_FACE    0x11110f
 #define GS_CL_CREAM   0xefe6cf

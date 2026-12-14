@@ -23,6 +23,16 @@ extern "C" {
 #define GS_STYLE_CAN_BYTE        0
 #define GS_STYLE_CAN_TIMEOUT_MS  3000
 
+/* ---- Startup ----
+ * The speedo sends its first style frame as its startup sweep begins. The
+ * gauges stay dark until then, so all the screens sweep together. With no
+ * speedo they start by themselves at GS_START_FALLBACK_MS. The sweep times
+ * match the speedo's (STARTUP_TICKS in its main.c). */
+#define GS_START_FALLBACK_MS     5800
+#define GS_START_FADE_MS         300
+#define GS_SWEEP_UP_MS           1500
+#define GS_SWEEP_DOWN_MS         1500
+
 /* ---- Style button ----
  * A push button on the light ECU's IN3 input. The light ECU reports it in
  * its status frame (0x310, sent every 50 ms by default): byte 0 is the

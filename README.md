@@ -19,9 +19,9 @@ Each project's README lists the exact bytes and scaling it decodes.
 
 ## Shared behaviour
 
-- **CAN:** 500 kbps with 11-bit IDs, read only.
+- **CAN:** 500 kbps with 11-bit IDs. The screens only listen, except for replies during a firmware update (`0x7F8`-`0x7FA`).
 - **Sidelights:** 0x801 byte 0 bit 1 dims the backlight.
-- **Startup:** the screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. Power and SOC then run a full-scale needle sweep.
+- **Startup:** the screen stays dark until the speedo's first style frame, which the speedo sends as its own sweep begins. The backlight then fades in over 0.3 s, and Power and SOC sweep full scale in step with the speedo. With no speedo, they start by themselves at 5.8 s. The times are in `gs_style_input.h`.
 - **Charge mode:** a placeholder turns the screen off while charging. The CAN ID is still TBD; see `Process_ChargeMode` in `main.cpp`.
 - **Display styles:** every screen has three looks, chosen from a phone or with a button on the light ECU (see below). Every style shows every value.
 
@@ -55,7 +55,62 @@ Each board saves the style in flash (NVS namespace `ui`, key `style`) only when 
 
 Keep every value visible: the data matters more than the look.
 
+## Updates from the phone
+
+Once the screens have firmware with this feature, all four can be updated together from the phone app (`SomersetEV-Gauge-Styles`), with no cable. The phone sends one signed file to the speedo over BLE, and the speedo passes each gauge its part over CAN.
+
+**Not yet tried on hardware.** The protocol, the file format and the app are tested on a desktop only. Try one gauge on the bench first.
+
+### Making an update file
+
+1. Raise the version in `FW_MARKER` in the `main.cpp` (speedo: `main.c`) of each screen that changed, and build them.
+2. Run this from the repo root. PlatformIO's Python has the package it needs:
+
+```sh
+~/.platformio/penv/Scripts/python tools/make_bundle.py make -o screens.sevfw
+```
+
+With no images named, it takes the three gauge builds, and the speedo's build if `ESP32P4speedo` is beside this repo. Name the images to update only some screens. It prints what went in.
+
+3. Copy the file to the phone, park, and open **Update the screens** in the app.
+
+**The signing key.** The speedo accepts only files signed with your key. Make it once with `make_bundle.py keygen`, which writes the private key to `~/.sevfw/signing_key.pem` and the public half to the speedo's `main/update/update_key.h`. Back up the private key and keep it out of git: without it, the speedo needs a USB cable to accept a new one.
+
+### What happens
+
+1. The speedo checks the signature and every hash, then starts by itself once the vehicle has been still, out of gear and not charging for 3 s.
+2. Each gauge receives its image into PSRAM and checks it, with its progress on screen. Nothing has been written to flash yet. If anything goes wrong up to here, or the vehicle moves, goes into gear or starts charging, every screen stays as it was.
+3. When all the gauges are ready they write flash together, go dark for about 20 seconds, and restart.
+4. New firmware is on trial. A gauge keeps it once it has run for 10 s and has heard the speedo on CAN. If that takes over a minute, or it restarts first, it goes back to the old version.
+5. The speedo updates itself last, in the same way.
+
+A gauge needs the speedo on CAN to accept new firmware sent this way. Firmware flashed over USB isn't on trial, so a gauge on its own still works.
+
+### CAN frames
+
+| ID | Direction | Contents |
+|----|-----------|----------|
+| `0x7F4` | speedo to gauges | Commands: query, start, sync, apply, abort |
+| `0x7F6` | speedo to the gauge receiving | 1 sequence byte and up to 7 data bytes, about 2 frames per ms |
+| `0x7F8`, `0x7F9`, `0x7FA` | Power, SOC, Temps to speedo | Version and state, or the next byte wanted |
+
+These IDs lose arbitration to everything else on the bus. They are described in `shared/GaugeUpdate/src/gu_protocol.h`.
+
+### Code
+
+`shared/GaugeUpdate/` holds the protocol (`gu_protocol`), the gauge's side (`gu_receiver`, and `gauge_update` for flash and CAN) and the speedo's side (`gu_sender`). **The speedo has its own copies of `gu_protocol` and `gu_sender` in `main/update/`: keep them identical.** Old and new versions have to understand each other during an update, so only add to the protocol.
+
+Tests:
+
+```sh
+gcc -Wall -Wextra -Ishared/GaugeUpdate/src shared/GaugeUpdate/test/test_update.c shared/GaugeUpdate/src/gu_{protocol,receiver,sender}.c -o test_update && ./test_update
+~/.platformio/penv/Scripts/python -m unittest discover tools
+```
+
 ## Build and flash
+
+The first firmware with updates from the phone has to be flashed over USB, as below. USB is also the way back if a screen can't be updated any other way.
+
 
 You need [PlatformIO](https://platformio.org/), either the VS Code extension or the CLI. LVGL 9.3 is pulled in automatically through `lib_deps`.
 
