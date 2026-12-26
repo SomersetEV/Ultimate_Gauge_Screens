@@ -21,7 +21,7 @@ Each project's README lists the exact bytes and scaling it decodes.
 
 - **CAN:** 500 kbps with 11-bit IDs. The screens only listen, except for replies during a firmware update (`0x7F8`-`0x7FA`).
 - **Sidelights:** 0x801 byte 0 bit 1 dims the backlight.
-- **Startup:** the screen stays dark until the speedo's first style frame, which the speedo sends as its own sweep begins. The backlight then fades in over 0.3 s, and Power and SOC sweep full scale in step with the speedo. With no speedo, they start by themselves at 5.8 s. The times are in `gs_style_input.h`.
+- **Startup:** the screen stays dark until the speedo's first style frame, which the speedo sends as its own sweep begins. The backlight then fades in over 0.3 s, and the gauges sweep full scale in step with the speedo. (Temps in the LCARS style has no dials or bars, so it stays still.) With no speedo, they start by themselves at 5.8 s. The times are in `gs_style_input.h`.
 - **Charge mode:** a placeholder turns the screen off while charging. The CAN ID is still TBD; see `Process_ChargeMode` in `main.cpp`.
 - **Display styles:** every screen has three looks, chosen from a phone or with a button on the light ECU (see below). Every style shows every value.
 

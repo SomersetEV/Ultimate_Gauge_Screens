@@ -25,6 +25,11 @@ uint8_t ui_get_style(void);
 void ui_set_motor_temp(int32_t c);
 void ui_set_inverter_temp(int32_t c);
 void ui_set_battery_temp(int32_t c);
+/* Ends of a temperature's dial or bars in the current style, for the startup
+ * sweep. False if the style only shows it as a number. */
+typedef enum { UI_TEMP_MOTOR, UI_TEMP_INVERTER, UI_TEMP_BATTERY, UI_TEMP_COUNT } ui_temp_t;
+bool ui_temp_range(ui_temp_t temp, int32_t *min, int32_t *max);
+
 void ui_set_heater_w(int32_t w);     /* heater row hidden when w <= 0 */
 void ui_set_cell_high_mv(int32_t mv);
 void ui_set_cell_low_mv(int32_t mv);

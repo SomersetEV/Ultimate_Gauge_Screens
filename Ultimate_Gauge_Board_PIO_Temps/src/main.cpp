@@ -23,7 +23,7 @@
 // This screen and its firmware version, for updates over CAN (shared/GaugeUpdate).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:TEMPS:1.0.3"
+#define FW_MARKER "SEVFW:TEMPS:1.0.4"
 
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
 // (no style button needed). The style is not saved while this is on.
@@ -79,6 +79,7 @@ volatile bool     g_bat_seen = false, g_drv_seen = false, g_htr_seen = false,
 bool     g_started   = false;   // the backlight fade and sweep have begun
 uint32_t g_start_ms  = 0;
 bool     g_fade_done = false;
+bool     g_sweep_done = false;  // the temps now show live values
 
 
 void Drivers_Init(void) {
@@ -248,15 +249,28 @@ void Update_Backlight(void) {
   Set_Backlight(level);
 }
 
+// What a temperature shows during the startup sweep: up to full scale, then
+// down to the live value. Styles with no dials or bars show the live value.
+static int32_t Swept(ui_temp_t temp, int32_t live, uint32_t now) {
+  int32_t lo, hi;
+  if (!g_started || g_sweep_done || !ui_temp_range(temp, &lo, &hi)) return live;
+  int32_t elapsed = (int32_t)(now - g_start_ms);
+  if (elapsed < GS_SWEEP_UP_MS) return lo + (hi - lo) * elapsed / GS_SWEEP_UP_MS;
+  elapsed -= GS_SWEEP_UP_MS;
+  if (elapsed > GS_SWEEP_DOWN_MS) elapsed = GS_SWEEP_DOWN_MS;
+  int32_t end = (live == UI_NO_DATA) ? lo : live;
+  return hi + (end - hi) * elapsed / GS_SWEEP_DOWN_MS;
+}
+
 void Update_Values(void) {
   uint32_t now = millis();
   bool drv = Fresh(g_drv_seen, g_drv_ms, DRIVE_TIMEOUT_MS, now);
   bool bat = Fresh(g_bat_seen, g_bat_ms, BMS_TIMEOUT_MS, now);
   bool htr = Fresh(g_htr_seen, g_htr_ms, HEATER_TIMEOUT_MS, now);
 
-  ui_set_motor_temp   (drv ? g_motor_temp    : UI_NO_DATA);
-  ui_set_inverter_temp(drv ? g_inverter_temp : UI_NO_DATA);
-  ui_set_battery_temp (bat ? g_battery_temp  : UI_NO_DATA);
+  ui_set_motor_temp   (Swept(UI_TEMP_MOTOR,    drv ? g_motor_temp    : UI_NO_DATA, now));
+  ui_set_inverter_temp(Swept(UI_TEMP_INVERTER, drv ? g_inverter_temp : UI_NO_DATA, now));
+  ui_set_battery_temp (Swept(UI_TEMP_BATTERY,  bat ? g_battery_temp  : UI_NO_DATA, now));
   ui_set_heater_w     (htr ? g_heater_power  : 0);   // row hidden without data
   ui_set_cell_high_mv (bat ? g_max_cell_mv   : UI_NO_DATA);
   ui_set_cell_low_mv  (bat ? g_min_cell_mv   : UI_NO_DATA);
@@ -338,8 +352,11 @@ void loop(void) {
   Tick_Fade(now);
   Update_Style(now);
 
+  if (g_started && now - g_start_ms >= GS_SWEEP_UP_MS + GS_SWEEP_DOWN_MS) g_sweep_done = true;
+  bool sweeping = g_started && !g_sweep_done;
+
   static uint32_t last_refresh = 0;
-  if (data_ready || (now - last_refresh) >= REFRESH_MS) {
+  if (sweeping || data_ready || (now - last_refresh) >= REFRESH_MS) {
     data_ready = false;       // the timer pass is what applies the timeouts
     last_refresh = now;
     Update_Values();

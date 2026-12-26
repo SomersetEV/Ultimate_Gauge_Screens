@@ -27,7 +27,7 @@ extern "C" {
  * The speedo sends its first style frame as its startup sweep begins. The
  * gauges stay dark until then, so all the screens sweep together. With no
  * speedo they start by themselves at GS_START_FALLBACK_MS. The sweep times
- * match the speedo's (STARTUP_TICKS in its main.c). */
+ * match the speedo's (SWEEP_*_MS in its main.c). */
 #define GS_START_FALLBACK_MS     5800
 #define GS_START_FADE_MS         300
 #define GS_SWEEP_UP_MS           1500

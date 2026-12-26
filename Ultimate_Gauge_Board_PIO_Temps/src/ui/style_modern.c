@@ -91,4 +91,9 @@ static void reset(void) {
     s_heater_name = s_heater = s_cell_high = s_cell_low = NULL;
 }
 
-const ui_style_ops_t ui_style_modern = { build, update, reset };
+static void temp_range(ui_temp_t temp, int32_t *min, int32_t *max) {
+    *min = 0;
+    *max = s_temps[temp].full_c;
+}
+
+const ui_style_ops_t ui_style_modern = { build, update, reset, temp_range };
