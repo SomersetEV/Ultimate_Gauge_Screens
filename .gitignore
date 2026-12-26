@@ -9,3 +9,7 @@
 .vscode/launch.json
 .vscode/ipch
 .claude/
+
+# Update files and Python output
+*.sevfw
+__pycache__/

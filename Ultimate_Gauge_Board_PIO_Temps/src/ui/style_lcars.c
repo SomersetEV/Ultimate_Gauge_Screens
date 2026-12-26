@@ -79,4 +79,4 @@ static void reset(void) {
     for (int f = 0; f < UI_F_COUNT; f++) s_rows[f].box = s_rows[f].value = NULL;
 }
 
-const ui_style_ops_t ui_style_lcars = { build, update, reset };
+const ui_style_ops_t ui_style_lcars = { build, update, reset, NULL };

@@ -48,6 +48,12 @@ void ui_set_style(uint8_t style) {
 
 uint8_t ui_get_style(void) { return (uint8_t)s_style; }
 
+bool ui_temp_range(ui_temp_t temp, int32_t *min, int32_t *max) {
+    if (!s_styles[s_style]->temp_range) return false;
+    s_styles[s_style]->temp_range(temp, min, max);
+    return true;
+}
+
 static void set_field(int f, int32_t value) {
     if (value == s_model.v[f]) return;
     s_model.v[f] = value;

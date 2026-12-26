@@ -1,10 +1,10 @@
 #pragma once
 
-/* Shared by the gauge screens: style numbers, the CAN style frame, the
- * Classic and LCARS palettes and the LVGL 9 drawing helpers both styles use.
+/* Shared by the gauge screens: style numbers, the style button input, and
+ * each style's palette and LVGL 9 drawing helpers.
  *
  * Styles, in cycle order:
- *   0 Modern   the original look
+ *   0 Modern   ring of chunky white bars led by an orange one, Saira font
  *   1 Classic  black face, cream numerals, chrome bezel, needles
  *   2 LCARS    black, coloured pills and segmented bars, Antonio font
  *
@@ -13,6 +13,7 @@
 #include <lvgl.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include "gs_style_input.h"   /* CAN style frame and style button */
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,14 +27,18 @@ typedef enum {
     GS_STYLE_COUNT
 } gs_style_t;
 
-/* ---- CAN style frame (every screen listens) ----
- * Byte GS_STYLE_CAN_BYTE holds the style number. It is absolute, not a
- * toggle, so every screen ends up on the same style and a missed frame
- * corrects itself on the next one. Values >= GS_STYLE_COUNT are ignored.
- * There is no timeout: the style stays when the frame stops.
- * The ID is a placeholder until a sending node is chosen. */
-#define GS_STYLE_CAN_ID    0x7F3
-#define GS_STYLE_CAN_BYTE  0
+/* Shown until a style has been chosen and saved. Same as the speedo's UI_STYLE_DEFAULT. */
+#define GS_STYLE_DEFAULT GS_STYLE_LCARS
+
+/* ---- Modern palette ---- */
+#define GS_MD_FACE    0x0e100d
+#define GS_MD_WHITE   0xeef0ea
+#define GS_MD_GREY    0xa3a99c   /* labels, units and scale numbers */
+#define GS_MD_OFF     0x2a2e28   /* unlit bar */
+#define GS_MD_RULE    0x3a3f36
+#define GS_MD_ORANGE  0xff7a1f   /* leading bar */
+#define GS_MD_GREEN   0x8fd06a   /* regen */
+#define GS_MD_RED     0xff4b3a   /* low battery */
 
 /* ---- Classic palette ---- */
 #define GS_CL_FACE    0x11110f
@@ -68,6 +73,15 @@ LV_FONT_DECLARE(ui_font_antonio_36);
 LV_FONT_DECLARE(ui_font_antonio_60);
 LV_FONT_DECLARE(ui_font_antonio_110);
 
+/* Saira Semi Condensed SemiBold (SIL OFL, see OFL-Saira.txt). "-" is drawn as
+ * a true minus sign. Each size has only the characters its screens use:
+ *   28 capitals, digits, " .-"      34 digits, "AVWkm", " .%-"
+ *   60 digits, " .-Â°" (degree)       124 digits, " .-" */
+LV_FONT_DECLARE(ui_font_terrain_28);
+LV_FONT_DECLARE(ui_font_terrain_34);
+LV_FONT_DECLARE(ui_font_terrain_60);
+LV_FONT_DECLARE(ui_font_terrain_124);
+
 /* ---- Common ---- */
 
 /* Plain object with no theme styles: a filled box, or a circle with radius. */
@@ -85,6 +99,50 @@ lv_obj_t *gs_arc_band(lv_obj_t *parent, int32_t cx, int32_t cy, int32_t r, int32
 
 /* Map value in [min, max] to [0, span], clamped. */
 int32_t gs_map(int32_t value, int32_t min, int32_t max, int32_t span);
+
+/* ---- Modern ---- */
+
+/* Label placed by its baseline. x is the left edge, centre or right edge of
+ * the text, to match align. w is the label's width. */
+lv_obj_t *gs_md_text(lv_obj_t *parent, int32_t x, int32_t baseline, int32_t w, lv_text_align_t align,
+                     const lv_font_t *font, uint32_t color, const char *text);
+
+/* Thin horizontal rule, centred on the 480 px screen. */
+void gs_md_rule(lv_obj_t *parent, int32_t y, int32_t w);
+
+/* A number with a smaller grey unit after it, centred together on cx. */
+typedef struct {
+    lv_obj_t *num, *unit;
+    int32_t   cx, unit_w;
+} gs_pair_t;
+
+void gs_pair_create(gs_pair_t *p, lv_obj_t *parent, int32_t cx, int32_t baseline,
+                    const lv_font_t *num_font, const char *unit);
+void gs_pair_set(gs_pair_t *p, const char *text);
+
+/* Ring of n radial bars, centred on (240, 240), from angle a0 to a1 in
+ * degrees: 0 = top, clockwise positive. a1 may be less than a0. It is a single
+ * object that draws its own bars, and a change redraws only the bars that
+ * changed. b must outlive the screen (use a static). */
+#define GS_BARS_MAX 40
+typedef struct {
+    lv_obj_t *obj;
+    int32_t   a0, a1;
+    int8_t    mark;                /* zero marker before this bar, -1 = none */
+    uint8_t   n;
+    struct { int16_t x0, y0, x1, y1, xt, yt; } pt[GS_BARS_MAX], mark_pt;  /* outer, inner, inner when leading */
+    uint32_t  color[GS_BARS_MAX];
+    bool      tip[GS_BARS_MAX];
+} gs_bars_t;
+
+void gs_bars_create(gs_bars_t *b, lv_obj_t *parent, int32_t a0, int32_t a1, uint8_t n, int8_t mark);
+
+/* Light the bars between positions from and to (0..n, either order). The bar
+ * at the to end leads: it is longer and drawn in lead. */
+void gs_bars_set(gs_bars_t *b, int32_t from, int32_t to, uint32_t color, uint32_t lead);
+
+/* Scale number inside the ring, at pos out of span along it. */
+void gs_bars_number(gs_bars_t *b, lv_obj_t *parent, int32_t pos, int32_t span, const char *text);
 
 /* ---- Classic ---- */
 

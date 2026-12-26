@@ -130,4 +130,9 @@ static void reset(void) {
     s_plaque = NULL;
 }
 
-const ui_style_ops_t ui_style_classic = { build, update, reset };
+static void temp_range(ui_temp_t temp, int32_t *min, int32_t *max) {
+    *min = s_dials[temp].min;
+    *max = s_dials[temp].max;
+}
+
+const ui_style_ops_t ui_style_classic = { build, update, reset, temp_range };

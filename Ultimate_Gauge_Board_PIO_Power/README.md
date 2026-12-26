@@ -4,20 +4,20 @@ Built on Garage Tinkering's [Ultimate_Gauge_Board_PIO](https://github.com/garage
 
 Firmware for the Garage Tinkering Ultimate Gauge Board (ESP32-S3, 2.1" 480x480 ST7701 display), built with PlatformIO, Arduino and LVGL 9.3.
 
-Two arcs show battery current and power from an ISA shunt. Each arc turns blue below zero (regen or charging) and green at zero or above.
+Shows battery power and current from an ISA shunt. In the Modern style, a ring of bars shows power, growing from a zero marker: white with an orange leading bar, or green for regen and charging. The current is the number underneath.
 
 ## CAN (500 kbps, 11-bit IDs)
 
 | ID | Data | Shown as |
 |----|------|----------|
 | 0x521 | bytes 2-5, int32 LE, mA (sign inverted) | Amps, -200 to 400 A |
-| 0x526 | bytes 2-5, int32 LE, W (sign inverted) | kW, -70 to 300 kW |
-| 0x801 | byte 0 bit 1 = sidelights | Dims the backlight |
-| TBD | charge mode (placeholder in `Process_ChargeMode`) | Backlight off |
+| 0x526 | bytes 2-5, int32 LE, W (sign inverted) | kW, -70 to 300 kW, with a decimal while charging |
+| 0x310 | byte 0 bit 0 = side lights (light ECU IN1) | Dims the backlight |
+| 0x357 | byte 3 = charge port state, 3 = AC, 4 = DC | Says CHARGING, where it says REGEN when driving |
 
 ## Startup
 
-The screen stays dark until 5.8 s, then the backlight fades in over 0.5 s. Both arcs then sweep to full scale and back down to the live values.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. Power and current sweep to full scale and back down to the live values.
 
 ## Code layout
 

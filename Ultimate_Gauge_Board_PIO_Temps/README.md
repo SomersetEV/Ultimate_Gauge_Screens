@@ -18,11 +18,11 @@ A list of drivetrain temperatures and battery cell voltages. The heater row only
 
 ## Startup
 
-The screen stays dark until 5.8 s, then the backlight fades in over 0.5 s.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. In the Modern and Classic styles the three temperatures sweep to full scale and back to the live values, in step with the other screens. LCARS shows them only as numbers, so nothing sweeps there.
 
 ## Code layout
 
-- `src/main.cpp`: CAN task, decoding, backlight.
+- `src/main.cpp`: CAN task, decoding, backlight, startup sweep.
 - `src/ui/ui.c` / `ui.h`: the LVGL screen, written by hand. The setters only redraw when a value changes.
 - `src/ui/ui_font_*.c`: fonts generated with the LVGL font converter.
 - `lib/`: board drivers (display, LVGL glue, CAN, I2C, TCA9554 IO expander).

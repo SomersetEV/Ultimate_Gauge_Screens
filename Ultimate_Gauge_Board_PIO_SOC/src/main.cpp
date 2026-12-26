@@ -14,12 +14,18 @@
 #include <freertos/task.h>
 #include <Preferences.h>
 
+#include "gauge_update.h"
 #include "ui/ui.h"
 
 #define TAG "TWAI"
 
+// This screen and its firmware version, for updates over CAN (shared/GaugeUpdate).
+// Raise the version for every release. The format is fixed: tools read it from
+// the finished firmware.
+#define FW_MARKER "SEVFW:SOC:1.0.3"
+
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
-// (no CAN sender needed). The style is not saved while this is on.
+// (no style button needed). The style is not saved while this is on.
 #define DEBUG_STYLE_CYCLE 0
 #define STYLE_CYCLE_MS    5000
 
@@ -49,17 +55,15 @@
 #define BMS_TIMEOUT_MS         3000   // canbridge 0x355
 #define SYSV_TIMEOUT_MS        2000   // Zombie CAN map 0x802
 
-// Startup timing
-static const uint32_t FADE_START_MS     = 5800;
-static const uint32_t FADE_END_MS       = 6300;
-static const uint32_t SWEEP_DURATION_MS = 1000;
-
 // ---- Values written by the CAN task, read by loop() ----
 volatile int32_t g_soc          = 0;      // %
 volatile float   g_sys_voltage  = 0.0f;   // V
 volatile bool g_sidelights_on   = false;  // light ECU 0x310
 volatile bool data_ready        = false;  // New incoming data
-volatile uint8_t g_style_req    = 0xFF;   // style frame (GS_STYLE_CAN_ID); 0xFF = none yet
+volatile uint8_t  g_style_presses = 0;      // style button presses (light ECU IN3), counted by the CAN task
+volatile uint8_t  g_style_frame   = 0;      // style number from the speedo (GS_STYLE_CAN_ID)
+volatile uint32_t g_style_ms      = 0;      // when it arrived
+volatile bool     g_style_seen    = false;
 // This screen stays lit while charging, so it does not listen to FOCCCI.
 
 // Arrival time of each value, for the timeouts
@@ -67,7 +71,9 @@ volatile uint32_t g_soc_ms = 0, g_sysv_ms = 0, g_side_ms = 0;
 volatile bool     g_soc_seen = false, g_sysv_seen = false, g_side_seen = false;
 
 // ---- loop()-only state ----
-bool g_fade_done = false;
+bool     g_started   = false;   // the backlight fade and sweep have begun
+uint32_t g_start_ms  = 0;
+bool     g_fade_done = false;
 
 enum SweepState { SWEEP_IDLE, SWEEP_UP, SWEEP_DOWN, SWEEP_DONE };
 SweepState g_sweep_state    = SWEEP_IDLE;
@@ -137,17 +143,48 @@ void Process_Sidelights(const uint8_t *data) {
   Stamp(g_side_seen, g_side_ms);
 }
 
+// Style button: light ECU 0x310 byte 0 bit 2 (IN3). See gs_style_input.h.
+void Process_StyleButton(const uint8_t *data) {
+  static gs_button_t button = {};
+  if (gs_button_pressed(&button, data, millis())) g_style_presses++;
+}
+
+// Style number from the speedo, which is in charge of the style when present.
+void Process_StyleFrame(const uint8_t *data) {
+  uint8_t style = data[GS_STYLE_CAN_BYTE];
+  if (style >= GS_STYLE_COUNT) return;
+  g_style_frame = style;
+  Stamp(g_style_seen, g_style_ms);
+}
+
 // Blocks on the TWAI driver queue: wakes only when a frame arrives.
+#define CAN_QUIET_MS  100    // nothing received for this long: check we are still on the bus
+#define CAN_REPORT_MS 5000
+
+static volatile uint32_t g_loops;   // shows in the report whether loop() is running
+
 void can_task(void *arg) {
   twai_message_t msg;
+  uint32_t heard_ms = millis(), report_ms = heard_ms;
   while (1) {
-    esp_err_t err = twai_receive(&msg, portMAX_DELAY);
+    esp_err_t err = twai_receive(&msg, pdMS_TO_TICKS(CAN_QUIET_MS));
+    uint32_t now = millis();
+    if (now - report_ms >= CAN_REPORT_MS) {
+      report_ms = now;
+      CANBus_Report(g_loops, g_style_ms);
+    }
+    if (err == ESP_ERR_TIMEOUT) {
+      CANBus_Recover(now - heard_ms);
+      continue;
+    }
+    heard_ms = now;
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "Message reception failed: %s", esp_err_to_name(err));
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
     if (msg.extd || msg.rtr) continue;
+    if (gu_can_frame(&msg)) continue;   // firmware update
 
     switch (msg.identifier) {
       case 0x355:
@@ -163,11 +200,12 @@ void can_task(void *arg) {
       case LIGHTECU_STATUS_ID:
         if (msg.data_length_code < 1) break;
         Process_Sidelights(msg.data);
+        Process_StyleButton(msg.data);   // same frame (GS_STYLE_BTN_CAN_ID)
         data_ready = true;
         break;
       case GS_STYLE_CAN_ID:
         if (msg.data_length_code <= GS_STYLE_CAN_BYTE) break;
-        g_style_req = msg.data[GS_STYLE_CAN_BYTE];   // checked in Update_Style
+        Process_StyleFrame(msg.data);
         break;
       default:
         break;
@@ -191,7 +229,7 @@ void Update_SOC(void) {
 void Update_Backlight(void) {
   if (!g_fade_done) return;
   static int last_level = -1;
-  int level = Sidelights(millis()) ? BL_DIM : BL_NORMAL;
+  int level = gu_installing() ? 0 : (Sidelights(millis()) ? BL_DIM : BL_NORMAL);
   if (level == last_level) return;
   last_level = level;
   Set_Backlight(level);
@@ -204,49 +242,61 @@ void Update_Values(void) {
   Update_Backlight();
 }
 
-// ---------------- Display style (CAN style frame, saved in NVS) ----------------
+// ---------------- Display style (speedo style frame or IN3 button, saved in NVS) ----------------
 
 static Preferences s_prefs;
 
 static uint8_t Load_Style(void) {
   s_prefs.begin("ui", false);
-  uint8_t s = s_prefs.getUChar("style", GS_STYLE_MODERN);
-  return s < GS_STYLE_COUNT ? s : GS_STYLE_MODERN;
+  uint8_t s = s_prefs.getUChar("style", GS_STYLE_DEFAULT);
+  return s < GS_STYLE_COUNT ? s : GS_STYLE_DEFAULT;
 }
 
+// Follow the speedo's style frame, or step on the IN3 button when there is no
+// speedo on the bus (gs_style_resolve).
 void Update_Style(uint32_t now) {
+  static uint8_t handled = 0;
+  uint8_t presses = g_style_presses;
+  uint8_t steps   = (uint8_t)(presses - handled);   // wraps correctly
+  handled = presses;
 #if DEBUG_STYLE_CYCLE
   static uint32_t last_cycle = 0;
+  steps = 0;
   if (now - last_cycle >= STYLE_CYCLE_MS) {
-    last_cycle  = now;
-    g_style_req = (ui_get_style() + 1) % GS_STYLE_COUNT;
+    last_cycle = now;
+    steps = 1;
   }
+  ui_set_style((uint8_t)((ui_get_style() + steps) % GS_STYLE_COUNT));
 #else
-  (void)now;
-#endif
-  uint8_t req = g_style_req;
-  if (req >= GS_STYLE_COUNT || req == ui_get_style()) return;
-  ui_set_style(req);
-#if !DEBUG_STYLE_CYCLE
-  s_prefs.putUChar("style", req);   // only on a change, so flash wear stays low
+  uint8_t next = gs_style_resolve(ui_get_style(), GS_STYLE_COUNT, steps,
+                                  g_style_seen, g_style_frame, g_style_ms, now);
+  if (next == ui_get_style()) return;
+  ui_set_style(next);
+  s_prefs.putUChar("style", next);   // only on a change, so flash wear stays low
 #endif
 }
 
 void Tick_Fade(uint32_t now) {
-  // Blank until FADE_START_MS, then ramp to BL_NORMAL by FADE_END_MS
+  // Blank until the speedo starts its sweep (or GS_START_FALLBACK_MS), then ramp to BL_NORMAL.
   if (g_fade_done) return;
-  if (now >= FADE_END_MS) {
+  if (!g_started) {
+    if (!g_style_seen && now < GS_START_FALLBACK_MS) return;
+    g_started  = true;
+    g_start_ms = now;
+  }
+  uint32_t elapsed = now - g_start_ms;
+  if (elapsed >= GS_START_FADE_MS) {
     g_fade_done = true;
     Update_Backlight();
-  } else if (now >= FADE_START_MS) {
-    Set_Backlight((now - FADE_START_MS) * BL_NORMAL / (FADE_END_MS - FADE_START_MS));
+  } else {
+    Set_Backlight(elapsed * BL_NORMAL / GS_START_FADE_MS);
   }
 }
 
 void Run_Startup_Sweep(uint32_t now) {
   if (g_sweep_state == SWEEP_DONE) return;
 
-  if (g_sweep_state == SWEEP_IDLE && g_fade_done) {
+  if (g_sweep_state == SWEEP_IDLE && g_started) {
     g_sweep_state    = SWEEP_UP;
     g_sweep_start_ms = now;
   }
@@ -254,22 +304,22 @@ void Run_Startup_Sweep(uint32_t now) {
   int32_t sweep_val = 0;
   uint32_t elapsed = now - g_sweep_start_ms;
   if (g_sweep_state == SWEEP_UP) {
-    if (elapsed >= SWEEP_DURATION_MS) {
+    if (elapsed >= GS_SWEEP_UP_MS) {
       sweep_val = 100;
       g_sweep_state    = SWEEP_DOWN;
       g_sweep_start_ms = now;
     } else {
-      sweep_val = (int32_t)(elapsed * 100 / SWEEP_DURATION_MS);
+      sweep_val = (int32_t)(elapsed * 100 / GS_SWEEP_UP_MS);
     }
   } else if (g_sweep_state == SWEEP_DOWN) {
-    if (elapsed >= SWEEP_DURATION_MS) {
+    if (elapsed >= GS_SWEEP_DOWN_MS) {
       // Sweep finished: show the live SOC straight away
       g_sweep_state = SWEEP_DONE;
       data_ready = false;
       Update_Values();
       return;
     }
-    sweep_val = (int32_t)(100 - elapsed * 100 / SWEEP_DURATION_MS);
+    sweep_val = (int32_t)(100 - elapsed * 100 / GS_SWEEP_DOWN_MS);
   }
 
   ui_set_soc(sweep_val);
@@ -288,12 +338,14 @@ void setup(void) {
   Serial.printf("Reset reason: %d\n", (int)reason);
   delay(500);
   CANBus_Init();
+  gu_begin(FW_MARKER);
 
   xTaskCreatePinnedToCore(can_task, "CAN_Task", 4096, NULL, 2, NULL, 1);
 }
 
 void loop(void) {
   uint32_t now = millis();
+  g_loops = g_loops + 1;
 
   Tick_Fade(now);
   Update_Style(now);
@@ -305,6 +357,8 @@ void loop(void) {
     last_refresh = now;
     Update_Values();
   }
+
+  gu_loop(now);
 
   // Sleep until LVGL's next timer is due (1-5 ms)
   uint32_t wait_ms = lv_timer_handler();

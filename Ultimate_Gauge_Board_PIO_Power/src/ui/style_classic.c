@@ -9,7 +9,7 @@
 #define CHARGE_BLUE 0x3d6d96
 
 static gs_needle_t s_amps_needle, s_kw_needle;
-static lv_obj_t   *s_amps_txt, *s_kw_txt;
+static lv_obj_t   *s_amps_txt, *s_kw_txt, *s_unit, *s_discharge, *s_charging;
 
 static void build(lv_obj_t *scr) {
     gs_cl_face(scr);
@@ -23,8 +23,11 @@ static void build(lv_obj_t *scr) {
 
     lv_obj_t *t = gs_label(scr, 0, 178, 480, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_14, GS_CL_CREAM, "AMPERES");
     lv_obj_set_style_text_letter_space(t, 3, LV_PART_MAIN);
+    s_unit = t;
     gs_label(scr, 110, 200, 120, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_14, GS_CL_BLUE, "- CHARGE");
-    gs_label(scr, 250, 200, 120, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_14, GS_CL_CREAM, "DISCHARGE +");
+    s_discharge = gs_label(scr, 250, 200, 120, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_14, GS_CL_CREAM, "DISCHARGE +");
+    /* While plugged in. On the right, because the needle is then on the left. */
+    s_charging = gs_label(scr, 240, 178, 160, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_26, GS_CL_BLUE, "CHARGING");
 
     /* kW sub-dial: upper half circle */
     gs_cl_scale(scr, 240, KW_CY, 54, 180, 180, UI_KW_MIN, UI_KW_MAX, 9, 4, NULL, NULL);
@@ -45,14 +48,21 @@ static void update(const ui_model_t *m, uint32_t dirty) {
         gs_needle_set(&s_amps_needle, m->amps);
         lv_label_set_text_fmt(s_amps_txt, "%ld A", (long)m->amps);
     }
-    if (dirty & UI_DIRTY_KW) {
+    if (dirty & (UI_DIRTY_KW | UI_DIRTY_CHARGE)) {
+        char buf[16];
         gs_needle_set(&s_kw_needle, m->kw);
-        lv_label_set_text_fmt(s_kw_txt, "%ld kW", (long)m->kw);
+        ui_kw_text(m, buf, sizeof(buf));
+        lv_label_set_text_fmt(s_kw_txt, "%s kW", buf);
+    }
+    if (dirty & UI_DIRTY_CHARGE) {
+        lv_obj_set_flag(s_unit, LV_OBJ_FLAG_HIDDEN, m->charging);
+        lv_obj_set_flag(s_discharge, LV_OBJ_FLAG_HIDDEN, m->charging);
+        lv_obj_set_flag(s_charging, LV_OBJ_FLAG_HIDDEN, !m->charging);
     }
 }
 
 static void reset(void) {
-    s_amps_txt = s_kw_txt = NULL;
+    s_amps_txt = s_kw_txt = s_unit = s_discharge = s_charging = NULL;
 }
 
 const ui_style_ops_t ui_style_classic = { build, update, reset };
