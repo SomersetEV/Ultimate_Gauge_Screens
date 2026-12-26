@@ -4,7 +4,7 @@ Built on Garage Tinkering's [Ultimate_Gauge_Board_PIO](https://github.com/garage
 
 Firmware for the Garage Tinkering Ultimate Gauge Board (ESP32-S3, 2.1" 480x480 ST7701 display), built with PlatformIO, Arduino and LVGL 9.3.
 
-Two arcs show battery current and power from an ISA shunt. Each arc turns blue below zero (regen or charging) and green at zero or above.
+Shows battery power and current from an ISA shunt. In the Modern style, a ring of bars shows power, growing from a zero marker: white with an orange leading bar, or green for regen and charging. The current is the number underneath.
 
 ## CAN (500 kbps, 11-bit IDs)
 
@@ -17,7 +17,7 @@ Two arcs show battery current and power from an ISA shunt. Each arc turns blue b
 
 ## Startup
 
-The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. Both arcs sweep to full scale and back down to the live values.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. Power and current sweep to full scale and back down to the live values.
 
 ## Code layout
 

@@ -29,7 +29,7 @@ Each project's README lists the exact bytes and scaling it decodes.
 
 | # | Style | Look |
 |---|-------|------|
-| 0 | Modern | The original screens |
+| 0 | Modern | Near-black face with a ring of chunky white bars led by an orange one, and big Saira numerals. Regen is green, low battery is red |
 | 1 | Classic | Smiths / Series Land Rover: black face, cream numerals, chrome bezel, needles, plus a digital window that shows the exact number |
 | 2 | LCARS | Black with coloured pills and segmented bars, in the Antonio condensed font |
 
@@ -58,8 +58,6 @@ Keep every value visible: the data matters more than the look.
 ## Updates from the phone
 
 Once the screens have firmware with this feature, all four can be updated together from the phone app (`SomersetEV-Gauge-Styles`), with no cable. The phone sends one signed file to the speedo over BLE, and the speedo passes each gauge its part over CAN.
-
-**Not yet tried on hardware.** The protocol, the file format and the app are tested on a desktop only. Try one gauge on the bench first.
 
 ### Making an update file
 
@@ -130,10 +128,10 @@ pio run -d Ultimate_Gauge_Board_PIO_Temps -t upload
 - `src/ui/ui_font_*.c`, `ui_image_logo.c`: assets generated with the LVGL converters.
 - `lib/`: board drivers from the upstream base project.
 
-`shared/GaugeStyle/` is a library the three projects share through `lib_extra_dirs = ../shared`. It holds the style numbers, the style frame and button rules, the Classic and LCARS palettes, drawing helpers (bezel, scale, needle, pills, segment bar) and the Antonio Bold fonts. The fonts were made with `lv_font_conv` from the variable font instanced at weight 700. They contain only the characters the screens use, so regenerate them to add any others.
+`shared/GaugeStyle/` is a library the three projects share through `lib_extra_dirs = ../shared`. It holds the style numbers, the style frame and button rules, each style's palette, drawing helpers (bar ring, bezel, scale, needle, pills, segment bar) and the Antonio Bold and Saira Semi Condensed SemiBold fonts (`ui_font_terrain_*`). The fonts were made with `lv_font_conv`, Antonio from the variable font instanced at weight 700. They contain only the characters the screens use, so regenerate them to add any others: the command is at the top of each file.
 
 ## Credits
 
 The base project and board drivers are by Andy Valentine / [Garage Tinkering](https://github.com/garagetinkering/Ultimate_Gauge_Board_PIO). The upstream repository has no license, so this repository is kept private.
 
-The Antonio font is by Vernon Adams and is used under the SIL Open Font License 1.1 (`shared/GaugeStyle/OFL-Antonio.txt`).
+The Antonio font is by Vernon Adams, and Saira Semi Condensed is by The Saira Project Authors. Both are used under the SIL Open Font License 1.1 (`shared/GaugeStyle/OFL-Antonio.txt` and `OFL-Saira.txt`).

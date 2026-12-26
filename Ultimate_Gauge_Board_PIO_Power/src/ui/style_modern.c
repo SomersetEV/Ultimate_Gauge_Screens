@@ -1,86 +1,62 @@
-/* Modern style: the original look. Two arcs, amps on top, kW underneath. */
+/* Modern style: a ring of bars for kW that grows from a zero marker, white with
+ * an orange leading bar, or green for regen. Big kW number, amps underneath. */
 
 #include "ui_styles.h"
 
-#define COLOR_ARC_BG     0x1a2a1a
-#define COLOR_ARC_IDLE   0xd7dbd7   /* until the value first reaches zero */
-#define COLOR_NEGATIVE   0x2196F3   /* blue: regen / charging */
-#define COLOR_POSITIVE   0x4CAF50   /* green: discharging */
+#define BARS     37   /* 10 kW each, so that zero falls between two bars */
+#define KW_SPAN  (UI_KW_MAX - UI_KW_MIN)
 
-typedef struct {
-    lv_obj_t  *arc;
-    lv_obj_t  *label;
-    uint32_t   color;
-    bool       seen_nonneg;   /* kept across style changes, like the original */
-    const char *fmt;
-} gauge_t;
-
-static gauge_t s_amps = { NULL, NULL, 0, false, "%ldA" };
-static gauge_t s_kw   = { NULL, NULL, 0, false, "%ldkW" };
-
-static lv_obj_t *create_arc(lv_obj_t *parent, int32_t min, int32_t max) {
-    lv_obj_t *arc = lv_arc_create(parent);
-    lv_obj_set_pos(arc, 35, 35);
-    lv_obj_set_size(arc, 410, 410);
-    lv_arc_set_range(arc, min, max);   /* value starts at min */
-    lv_arc_set_bg_angles(arc, 210, 330);
-    lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_width(arc, 20, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(arc, lv_color_hex(COLOR_ARC_BG), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(arc, 20, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(arc, lv_color_hex(COLOR_ARC_IDLE), LV_PART_INDICATOR);
-    lv_obj_set_style_line_opa(arc, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
-    return arc;
-}
-
-static lv_obj_t *create_label(lv_obj_t *parent, int32_t y, const lv_font_t *font, const char *text) {
-    lv_obj_t *label = lv_label_create(parent);
-    lv_obj_set_pos(label, 0, y);
-    lv_obj_set_size(label, 480, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
-    lv_label_set_text(label, text);
-    return label;
-}
-
-static void gauge_apply(gauge_t *g, int32_t value) {
-    lv_arc_set_value(g->arc, value);
-
-    if (value >= 0) g->seen_nonneg = true;
-    uint32_t c = !g->seen_nonneg ? COLOR_ARC_IDLE : (value < 0 ? COLOR_NEGATIVE : COLOR_POSITIVE);
-    if (c != g->color) {
-        g->color = c;
-        lv_obj_set_style_arc_color(g->arc, lv_color_hex(c), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(g->arc, lv_color_hex(c), LV_PART_KNOB);
-    }
-
-    lv_label_set_text_fmt(g->label, g->fmt, (long)value);
-}
+static gs_bars_t  s_ring;
+static gs_pair_t  s_amps;
+static lv_obj_t  *s_kw, *s_title;
+static int        s_regen;   /* 0 or 1, -1 = not drawn yet */
 
 static void build(lv_obj_t *scr) {
-    /* Order matters: it matches the original z-order */
-    s_amps.arc = create_arc(scr, UI_AMPS_MIN, UI_AMPS_MAX);
-    s_amps.label = create_label(scr, 87, &ui_font_landroverlarger, "");
-    create_label(scr, 149, &ui_font_landroverlarger, "Amps");
-    create_label(scr, 285, &ui_font_land_rover, "Power");
+    lv_obj_set_style_bg_color(scr, lv_color_hex(GS_MD_FACE), LV_PART_MAIN);
+    gs_bars_create(&s_ring, scr, -130, 130, BARS, gs_map(0, UI_KW_MIN, UI_KW_MAX, BARS));
+    gs_bars_number(&s_ring, scr, 0 - UI_KW_MIN,   KW_SPAN, "0");
+    gs_bars_number(&s_ring, scr, 100 - UI_KW_MIN, KW_SPAN, "100");
+    gs_bars_number(&s_ring, scr, 200 - UI_KW_MIN, KW_SPAN, "200");
+    gs_bars_number(&s_ring, scr, 300 - UI_KW_MIN, KW_SPAN, "300");
 
-    s_kw.arc = create_arc(scr, UI_KW_MIN, UI_KW_MAX);
-    lv_arc_set_mode(s_kw.arc, LV_ARC_MODE_REVERSE);
-    lv_arc_set_rotation(s_kw.arc, 180);
-    s_kw.label = create_label(scr, 339, &ui_font_landroverlarger, "");
+    s_title = gs_md_text(scr, 240, 156, 120, LV_TEXT_ALIGN_CENTER, &ui_font_terrain_28, GS_MD_GREY, "");
+    s_kw    = gs_md_text(scr, 240, 264, 260, LV_TEXT_ALIGN_CENTER, &ui_font_terrain_124, GS_MD_WHITE, "");
+    gs_md_text(scr, 240, 302, 80, LV_TEXT_ALIGN_CENTER, &ui_font_terrain_34, GS_MD_GREY, "kW");
+    gs_md_rule(scr, 326, 160);
+    gs_pair_create(&s_amps, scr, 240, 386, &ui_font_terrain_60, "A");
+    gs_md_text(scr, 240, 426, 160, LV_TEXT_ALIGN_CENTER, &ui_font_terrain_28, GS_MD_GREY, "CURRENT");
+    s_regen = -1;
+}
 
-    s_amps.color = s_kw.color = COLOR_ARC_IDLE;
+static void kw_apply(int32_t kw) {
+    int regen = kw < 0;
+    if (regen != s_regen) {
+        s_regen = regen;
+        lv_obj_set_style_text_color(s_kw, lv_color_hex(regen ? GS_MD_GREEN : GS_MD_WHITE), LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_title, lv_color_hex(regen ? GS_MD_GREEN : GS_MD_GREY), LV_PART_MAIN);
+        lv_label_set_text(s_title, regen ? "REGEN" : "POWER");
+    }
+    lv_label_set_text_fmt(s_kw, "%ld", (long)kw);
+
+    int32_t z = s_ring.mark;
+    int32_t k = gs_map(kw + KW_SPAN / BARS / 2, UI_KW_MIN, UI_KW_MAX, BARS);   /* nearest bar */
+    if (kw > 0 && k <= z) k = z + 1;   /* any power lights at least one bar */
+    if (kw < 0 && k >= z) k = z - 1;
+    gs_bars_set(&s_ring, z, k, regen ? GS_MD_GREEN : GS_MD_WHITE, regen ? GS_MD_GREEN : GS_MD_ORANGE);
 }
 
 static void update(const ui_model_t *m, uint32_t dirty) {
-    if (dirty & UI_DIRTY_AMPS) gauge_apply(&s_amps, m->amps);
-    if (dirty & UI_DIRTY_KW)   gauge_apply(&s_kw, m->kw);
+    if (dirty & UI_DIRTY_KW) kw_apply(m->kw);
+    if (dirty & UI_DIRTY_AMPS) {
+        char buf[16];
+        lv_snprintf(buf, sizeof(buf), "%ld", (long)m->amps);
+        gs_pair_set(&s_amps, buf);
+    }
 }
 
 static void reset(void) {
-    s_amps.arc = s_amps.label = NULL;
-    s_kw.arc = s_kw.label = NULL;
+    s_ring.obj = s_kw = s_title = NULL;
+    s_amps.num = s_amps.unit = NULL;
 }
 
 const ui_style_ops_t ui_style_modern = { build, update, reset };

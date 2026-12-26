@@ -23,7 +23,7 @@
 // This screen and its firmware version, for updates over CAN (shared/GaugeUpdate).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:TEMPS:1.0.2"
+#define FW_MARKER "SEVFW:TEMPS:1.0.3"
 
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
 // (no style button needed). The style is not saved while this is on.

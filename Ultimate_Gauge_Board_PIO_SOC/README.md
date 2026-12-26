@@ -4,19 +4,19 @@ Built on Garage Tinkering's [Ultimate_Gauge_Board_PIO](https://github.com/garage
 
 Firmware for the Garage Tinkering Ultimate Gauge Board (ESP32-S3, 2.1" 480x480 ST7701 display), built with PlatformIO, Arduino and LVGL 9.3.
 
-An arc shows battery state of charge (red below 20%), with the system voltage and a logo underneath.
+Shows battery state of charge, with the 12 V system voltage underneath. In the Modern style it is a ring of white bars with an orange leading bar, all red below 20%.
 
 ## CAN (500 kbps, 11-bit IDs)
 
 | ID | Data | Shown as |
 |----|------|----------|
-| 0x355 | bytes 0-1, uint16 LE, % | SOC arc and "NN%" |
+| 0x355 | bytes 0-1, uint16 LE, % | State of charge, % |
 | 0x802 | bytes 0-1, uint16 LE, mV | "NN.Nv" |
 | 0x801 | byte 0 bit 1 = sidelights | Dims the backlight |
 
 ## Startup
 
-The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. The arc sweeps 0 to 100 to 0% and lands on the live SOC.
+The screen stays dark until the speedo starts its sweep (or 5.8 s with no speedo), then the backlight fades in over 0.3 s. The state of charge sweeps 0 to 100 to 0% and lands on the live SOC.
 
 ## Code layout
 
