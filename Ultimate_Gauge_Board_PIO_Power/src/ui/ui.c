@@ -4,7 +4,7 @@
 
 #include "ui_styles.h"
 
-static ui_model_t s_model = { UI_AMPS_MIN, UI_KW_MIN };
+static ui_model_t s_model = { UI_AMPS_MIN, UI_KW_MIN, UI_KW_MIN * 10, false };
 
 static const ui_style_ops_t *const s_styles[GS_STYLE_COUNT] = {
     &ui_style_modern, &ui_style_classic, &ui_style_lcars,
@@ -52,8 +52,27 @@ void ui_set_amps(int32_t amps) {
     s_styles[s_style]->update(&s_model, UI_DIRTY_AMPS);
 }
 
-void ui_set_kw(int32_t kw) {
-    if (kw == s_model.kw) return;
-    s_model.kw = kw;
-    s_styles[s_style]->update(&s_model, UI_DIRTY_KW);
+void ui_set_kw(int32_t kw) { ui_set_kw_tenths(kw * 10); }
+
+void ui_set_kw_tenths(int32_t tenths) {
+    if (tenths == s_model.kw_tenths) return;
+    bool shows = s_model.charging || tenths / 10 != s_model.kw;
+    s_model.kw_tenths = tenths;
+    s_model.kw        = tenths / 10;
+    if (shows) s_styles[s_style]->update(&s_model, UI_DIRTY_KW);
+}
+
+void ui_kw_text(const ui_model_t *m, char *buf, size_t len) {
+    if (!m->charging) {
+        lv_snprintf(buf, len, "%ld", (long)m->kw);
+        return;
+    }
+    long t = m->kw_tenths < 0 ? -(long)m->kw_tenths : (long)m->kw_tenths;
+    lv_snprintf(buf, len, "%s%ld.%ld", m->kw_tenths < 0 ? "-" : "", t / 10, t % 10);
+}
+
+void ui_set_charging(bool charging) {
+    if (charging == s_model.charging) return;
+    s_model.charging = charging;
+    s_styles[s_style]->update(&s_model, UI_DIRTY_CHARGE);
 }

@@ -11,9 +11,9 @@ Shows battery power and current from an ISA shunt. In the Modern style, a ring o
 | ID | Data | Shown as |
 |----|------|----------|
 | 0x521 | bytes 2-5, int32 LE, mA (sign inverted) | Amps, -200 to 400 A |
-| 0x526 | bytes 2-5, int32 LE, W (sign inverted) | kW, -70 to 300 kW |
-| 0x801 | byte 0 bit 1 = sidelights | Dims the backlight |
-| TBD | charge mode (placeholder in `Process_ChargeMode`) | Backlight off |
+| 0x526 | bytes 2-5, int32 LE, W (sign inverted) | kW, -70 to 300 kW, with a decimal while charging |
+| 0x310 | byte 0 bit 0 = side lights (light ECU IN1) | Dims the backlight |
+| 0x357 | byte 3 = charge port state, 3 = AC, 4 = DC | Says CHARGING, where it says REGEN when driving |
 
 ## Startup
 

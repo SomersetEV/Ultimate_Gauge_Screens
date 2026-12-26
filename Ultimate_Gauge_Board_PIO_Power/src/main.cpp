@@ -2,7 +2,7 @@
 /* Based on the driver setup by Andy Valentine - Garage Tinkering  */
 /*                                                                 */
 /* Shows battery current (ISA shunt 0x521) and power (0x526).      */
-/* Dark while charging (FOCCCI PortState in 0x357).                */
+/* Says CHARGING while charging (FOCCCI PortState in 0x357).       */
 
 #include <Arduino.h>
 #include "CANBus_Driver.h"
@@ -23,7 +23,7 @@
 // This screen and its firmware version, for updates over CAN (shared/GaugeUpdate).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:POWER:1.0.3"
+#define FW_MARKER "SEVFW:POWER:1.0.5"
 
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
 // (no style button needed). The style is not saved while this is on.
@@ -54,9 +54,9 @@
 
 // ---- Values written by the CAN task, read by loop() ----
 volatile int32_t g_amps = 0;             // Battery current: -200A to 400A
-volatile int32_t g_kw   = 0;             // Battery power:   -70kW to 300kW
+volatile int32_t g_kw10 = 0;             // Battery power:   -70kW to 300kW, in 0.1 kW
 volatile bool g_sidelights_on = false;   // light ECU 0x310
-volatile bool g_charge_mode   = false;   // FOCCCI 0x357: screen off while charging
+volatile bool g_charge_mode   = false;   // FOCCCI 0x357
 volatile bool data_ready      = false;   // New incoming data
 volatile uint8_t  g_style_presses = 0;      // style button presses (light ECU IN3), counted by the CAN task
 volatile uint8_t  g_style_frame   = 0;      // style number from the speedo (GS_STYLE_CAN_ID)
@@ -119,7 +119,7 @@ static bool Charging(uint32_t now) {
 
 // No shunt data reads as 0, not as the last value
 static int32_t Amps(uint32_t now) { return Fresh(g_amps_seen, g_amps_ms, SHUNT_TIMEOUT_MS, now) ? g_amps : 0; }
-static int32_t KW(uint32_t now)   { return Fresh(g_kw_seen,   g_kw_ms,   SHUNT_TIMEOUT_MS, now) ? g_kw   : 0; }
+static int32_t KW10(uint32_t now) { return Fresh(g_kw_seen,   g_kw_ms,   SHUNT_TIMEOUT_MS, now) ? g_kw10 : 0; }
 
 // ---------------- CAN decoding (runs in the CAN task) ----------------
 
@@ -140,10 +140,10 @@ void Process_Amps(const uint8_t *bytes) {
 void Process_KW(const uint8_t *bytes) {
   // ISA shunt 0x526: power (W), bytes 2-5 little-endian
   int32_t raw = read_le_i32(&bytes[2]);
-  g_kw = -(raw / 1000);
+  g_kw10 = -(raw / 100);
   Stamp(g_kw_seen, g_kw_ms);
 #if DEBUG_CAN
-  Serial.printf("kW raw W: %ld  kW: %ld\n", (long)raw, (long)g_kw);
+  Serial.printf("kW raw W: %ld  0.1 kW: %ld\n", (long)raw, (long)g_kw10);
 #endif
 }
 
@@ -238,7 +238,7 @@ void can_task(void *arg) {
 void Update_Backlight(void) {
   if (!g_fade_done) return;
   static int last_level = -1;
-  int level = (Charging(millis()) || gu_installing()) ? 0 : (Sidelights(millis()) ? BL_DIM : BL_NORMAL);
+  int level = gu_installing() ? 0 : (Sidelights(millis()) ? BL_DIM : BL_NORMAL);
   if (level == last_level) return;
   last_level = level;
   Set_Backlight(level);
@@ -247,7 +247,8 @@ void Update_Backlight(void) {
 void Update_Values(void) {
   uint32_t now = millis();
   ui_set_amps(Amps(now));
-  ui_set_kw(KW(now));
+  ui_set_charging(Charging(now));
+  ui_set_kw_tenths(KW10(now));
   Update_Backlight();
 }
 
@@ -287,7 +288,6 @@ void Update_Style(uint32_t now) {
 
 void Tick_Fade(uint32_t now) {
   // Blank until the speedo starts its sweep (or GS_START_FALLBACK_MS), then ramp to BL_NORMAL.
-  // Screen stays off if charge mode is active.
   if (g_fade_done) return;
   if (!g_started) {
     if (!g_style_seen && now < GS_START_FALLBACK_MS) return;
@@ -298,7 +298,7 @@ void Tick_Fade(uint32_t now) {
   if (elapsed >= GS_START_FADE_MS) {
     g_fade_done = true;
     Update_Backlight();
-  } else if (!Charging(now)) {
+  } else {
     Set_Backlight(elapsed * BL_NORMAL / GS_START_FADE_MS);
   }
 }
@@ -329,7 +329,7 @@ void Tick_Animation(uint32_t now) {
     float t = (float)elapsed / GS_SWEEP_DOWN_MS;
     if (t > 1.0f) t = 1.0f;
     ui_set_amps(UI_AMPS_MAX + (int32_t)(t * (Amps(now) - UI_AMPS_MAX)));
-    ui_set_kw  (UI_KW_MAX   + (int32_t)(t * (KW(now)   - UI_KW_MAX)));
+    ui_set_kw  (UI_KW_MAX   + (int32_t)(t * (KW10(now) / 10 - UI_KW_MAX)));
     if (elapsed >= GS_SWEEP_DOWN_MS) {
       g_anim_state = ANIM_DONE;
       data_ready = false;

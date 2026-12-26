@@ -76,7 +76,7 @@ LV_FONT_DECLARE(ui_font_antonio_110);
 /* Saira Semi Condensed SemiBold (SIL OFL, see OFL-Saira.txt). "-" is drawn as
  * a true minus sign. Each size has only the characters its screens use:
  *   28 capitals, digits, " .-"      34 digits, "AVWkm", " .%-"
- *   60 digits, " .-Â°" (degree)       124 digits, " -" */
+ *   60 digits, " .-Â°" (degree)       124 digits, " .-" */
 LV_FONT_DECLARE(ui_font_terrain_28);
 LV_FONT_DECLARE(ui_font_terrain_34);
 LV_FONT_DECLARE(ui_font_terrain_60);
