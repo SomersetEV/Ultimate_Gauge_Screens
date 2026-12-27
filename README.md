@@ -19,7 +19,7 @@ Each project's README lists the exact bytes and scaling it decodes.
 
 ## Shared behaviour
 
-- **CAN:** 500 kbps with 11-bit IDs. The screens only listen, except for replies during a firmware update (`0x7F8`-`0x7FA`).
+- **CAN:** 500 kbps with 11-bit IDs, except `0x802`, which is an extended (29-bit) frame. The screens only listen, except for replies during a firmware update (`0x7F8`-`0x7FA`).
 - **Sidelights:** 0x801 byte 0 bit 1 dims the backlight.
 - **Startup:** the screen stays dark until the speedo's first style frame, which the speedo sends as its own sweep begins. The backlight then fades in over 0.3 s, and the gauges sweep full scale in step with the speedo. (Temps in the LCARS style has no dials or bars, so it stays still.) With no speedo, they start by themselves at 5.8 s. The times are in `gs_style_input.h`.
 - **Charge mode:** Temps goes dark while the charge port reports charging (`0x357` byte 3 = 3 or 4), and so does the speedo. SOC and Power stay lit, and Power says CHARGING.

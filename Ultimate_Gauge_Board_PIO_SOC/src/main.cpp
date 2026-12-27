@@ -22,7 +22,7 @@
 // This screen and its firmware version, for updates over CAN (shared/GaugeUpdate).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:SOC:1.0.3"
+#define FW_MARKER "SEVFW:SOC:1.0.4"
 
 // Set to 1 to cycle the display styles every STYLE_CYCLE_MS on the bench
 // (no style button needed). The style is not saved while this is on.
@@ -183,7 +183,8 @@ void can_task(void *arg) {
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
-    if (msg.extd || msg.rtr) continue;
+    // 0x802 is too big for an 11-bit ID, so the ZombieVerter sends it as an extended frame
+    if (msg.rtr || msg.extd != (msg.identifier > 0x7FF)) continue;
     if (gu_can_frame(&msg)) continue;   // firmware update
 
     switch (msg.identifier) {
